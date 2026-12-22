@@ -47,3 +47,23 @@ delegation:
   # Sub-agents may only receive a subset of the capabilities above
   inheritableCapabilities:
     - read-workspace
+
+# Global fallback for any action not explicitly listed in capabilities
+defaultAction: DENY
+
+# Explicit allowlist for environment variables passed into the agent runtime
+environment:
+  allow:
+    - GITHUB_TOKEN
+    - LOG_LEVEL
+  inheritHostEnv: false
+
+# Human-in-the-loop (HITL) escalation settings
+escalation:
+  timeout: 5m
+  timeoutAction: DENY
+
+# Audit and observability settings
+audit:
+  level: all # options: violations-only, all, none
+  redactSecrets: true
