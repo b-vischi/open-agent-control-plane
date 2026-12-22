@@ -16,8 +16,11 @@ Modern AI agents are increasingly given access to operating systems, local files
 
 ## Repository Structure
 * `spec/` — Core specification documents and architectural RFCs.
+  * [01. Core Concepts & Terminology](spec/01-core-concepts.md) — Actors, ephemeral identities, capabilities, escalation states, and delegation.
 * `schemas/` — Formal YAML/JSON schemas for capability manifests and wire protocols.
+  * [Capability Manifest Example (v0.1)](schemas/manifest-v0.1.yaml) — Declarative manifest with fail-closed defaults, env allowlists, escalation timeouts, and audit settings.
 * `diagrams/` — Architecture and sequence diagrams.
+  * [OACP Reference Architecture (v0.1)](diagrams/architecture.md) — Mermaid flowchart of trust boundaries and request flow.
 
 ## License
 Licensed under the [Apache License 2.0](LICENSE).
