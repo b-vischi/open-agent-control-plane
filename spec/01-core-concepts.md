@@ -23,6 +23,7 @@ Agents MUST NOT inherit the ambient permissions of the host user account running
 * **Format:** URI-based workload identity (modeled on SPIFFE conventions), e.g.:
   ```text
   oacp://local/agent/<agent-name>/<instance-id>
+  ```
 
   ---
 
