@@ -18,6 +18,8 @@ Modern AI agents are increasingly given access to operating systems, local files
 * `spec/` — Core specification documents and architectural RFCs.
   * [01. Core Concepts & Terminology](spec/01-core-concepts.md) — Actors, ephemeral identities, capabilities, escalation states, and delegation.
   * [02. Capability Tokens & Delegation](spec/02-delegation-and-tokens.md) — Token structure, monotonic attenuation rules, revocation, and audit attribution.
+  * [03. Threat Model & Trust Boundaries](spec/03-threat-model.md) — Trust assumptions, in-scope threats with mitigations, and explicit non-goals.
+  * [04. Control Plane ↔ Data Plane Protocol](spec/04-control-plane-protocol.md) — Transport, authorization request/response payloads, escalation callbacks, and fail-closed rules.
 * `schemas/` — Formal YAML/JSON schemas for capability manifests and wire protocols.
   * [Capability Manifest Example (v0.1)](schemas/manifest-v0.1.yaml) — Declarative manifest with fail-closed defaults, env allowlists, escalation timeouts, and audit settings.
 * `diagrams/` — Architecture and sequence diagrams.
