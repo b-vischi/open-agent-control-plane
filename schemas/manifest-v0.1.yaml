@@ -1,0 +1,49 @@
+# Open Agent Control Plane (OACP) - Capability Manifest Example (v0.1)
+apiVersion: oacp.dev/v0.1
+kind: CapabilityManifest
+
+metadata:
+  name: code-reviewer-agent
+  version: 0.1.0
+  description: "Reads repository files and posts review comments via GitHub API."
+
+identity:
+  # Issued dynamically by the Control Plane at runtime
+  workloadUri: oacp://local/agent/code-reviewer-agent/{instance-id}
+  maxSessionTtl: 15m
+
+# Requested capabilities (least privilege by default)
+capabilities:
+  - id: read-workspace
+    resource: fs:///workspace/project-a/**
+    actions:
+      - fs:read
+    constraints:
+      maxFileSizeBytes: 5242880 # 5 MB
+    onViolation: DENY
+
+  - id: write-review-notes
+    resource: fs:///workspace/project-a/.reviews/**
+    actions:
+      - fs:write
+    constraints:
+      ttl: 10m
+    onViolation: DRY_RUN
+
+  - id: github-api-access
+    resource: net://api.github.com:443
+    actions:
+      - net:connect
+    constraints:
+      allowedMethods:
+        - GET
+        - POST
+    onViolation: SUSPEND_FOR_APPROVAL
+
+# Rules for spawning or delegating to sub-agents
+delegation:
+  allowSubAgents: true
+  maxDepth: 1
+  # Sub-agents may only receive a subset of the capabilities above
+  inheritableCapabilities:
+    - read-workspace
