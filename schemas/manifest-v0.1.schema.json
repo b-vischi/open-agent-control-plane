@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://oacp.dev/schemas/manifest-v0.1.schema.json",
+  "title": "OACP Capability Manifest",
+  "description": "Formal validation schema for Open Agent Control Plane (OACP) v0.1 capability manifests.",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "identity",
+    "capabilities",
+    "defaultAction"
+  ],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "oacp.dev/v0.1"
+    },
+    "kind": {
+      "type": "string",
+      "const": "CapabilityManifest"
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "description": { "type": "string" }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "required": ["workloadUri", "maxSessionTtl"],
+      "properties": {
+        "workloadUri": {
+          "type": "string",
+          "pattern": "^oacp://"
+        },
+        "maxSessionTtl": { "type": "string" }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "resource", "actions", "onViolation"],
+        "properties": {
+          "id": { "type": "string" },
+          "resource": { "type": "string" },
+          "actions": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1
+          },
+          "constraints": { "type": "object" },
+          "onViolation": {
+            "type": "string",
+            "enum": ["ALLOW", "DENY", "SUSPEND_FOR_APPROVAL", "DRY_RUN"]
+          }
+        }
+      }
+    },
+    "delegation": {
+      "type": "object",
+      "properties": {
+        "allowSubAgents": { "type": "boolean" },
+        "maxDepth": { "type": "integer", "minimum": 0 },
+        "inheritableCapabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "defaultAction": {
+      "type": "string",
+      "const": "DENY"
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "inheritHostEnv": {
+          "type": "boolean",
+          "const": false
+        }
+      }
+    },
+    "escalation": {
+      "type": "object",
+      "properties": {
+        "timeout": { "type": "string" },
+        "timeoutAction": {
+          "type": "string",
+          "enum": ["DENY"]
+        }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": ["violations-only", "all", "none"]
+        },
+        "redactSecrets": { "type": "boolean" }
+      }
+    }
+  }
+}
