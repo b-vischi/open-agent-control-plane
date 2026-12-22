@@ -25,6 +25,7 @@ Modern AI agents are increasingly given access to operating systems, local files
   * [Capability Manifest JSON Schema (v0.1)](schemas/manifest-v0.1.schema.json) — Machine-readable schema for validating YAML/JSON manifests.
 * `diagrams/` — Architecture and sequence diagrams.
   * [OACP Reference Architecture (v0.1)](diagrams/architecture.md) — Mermaid flowchart of trust boundaries and request flow.
+  * [Authorization & Escalation Sequence (v0.1)](diagrams/sequence-authz.md) — Mermaid sequence diagram tracing `ALLOW`, `DENY`, and `SUSPEND_FOR_APPROVAL` flows.
 
 ## License
 Licensed under the [Apache License 2.0](LICENSE).
