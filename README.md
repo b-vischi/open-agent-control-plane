@@ -27,12 +27,10 @@ Modern AI agents are increasingly given access to operating systems, local files
 * `diagrams/` — Architecture and sequence diagrams.
   * [OACP Reference Architecture (v0.1)](diagrams/architecture.md) — Mermaid flowchart of trust boundaries and request flow.
   * [Authorization & Escalation Sequence (v0.1)](diagrams/sequence-authz.md) — Mermaid sequence diagram tracing `ALLOW`, `DENY`, and `SUSPEND_FOR_APPROVAL` flows.
-
-### Examples (`examples/`)
-* [POC Control Plane Server](examples/poc_control_plane.py) — Lightweight, zero-dependency Python server implementing both the Data Plane authorization protocol (`spec/04`) and the optional Management API (`spec/05`) in memory for local testing (`python3 examples/poc_control_plane.py`).
-
-### Optional Reference UI (`ui/`)
-* [Reference Console UI](ui/index.html) — Optional, single-file web console that connects to the Management API (`http://127.0.0.1:8080`) for simulating Data Plane requests, resolving `SUSPEND_FOR_APPROVAL` escalations, inspecting audit logs, and triggering session revocation. Not required for headless operation.
+* Examples (`examples/`)
+  * [POC Control Plane Server](examples/poc_control_plane.py) — Lightweight, zero-dependency Python server implementing both the Data Plane authorization protocol (`spec/04`) and the optional Management API (`spec/05`) in memory for local testing (`python3 examples/poc_control_plane.py`).
+* Optional Reference UI (`ui/`)
+  * [Reference Console UI](ui/index.html) — Optional, single-file web console that connects to the Management API (`http://127.0.0.1:8080`) for simulating Data Plane requests, resolving `SUSPEND_FOR_APPROVAL` escalations, inspecting audit logs, and triggering session revocation. Not required for headless operation.
 
 ## License
 Licensed under the [Apache License 2.0](LICENSE).
