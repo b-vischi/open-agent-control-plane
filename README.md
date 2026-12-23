@@ -20,6 +20,7 @@ Modern AI agents are increasingly given access to operating systems, local files
   * [02. Capability Tokens & Delegation](spec/02-delegation-and-tokens.md) — Token structure, monotonic attenuation rules, revocation, and audit attribution.
   * [03. Threat Model & Trust Boundaries](spec/03-threat-model.md) — Trust assumptions, in-scope threats with mitigations, and explicit non-goals.
   * [04. Control Plane ↔ Data Plane Protocol](spec/04-control-plane-protocol.md) — Transport, authorization request/response payloads, escalation callbacks, and fail-closed rules.
+  * [05. Management API (Optional)](spec/05-management-api.md) — Endpoints for HITL approvals, active sessions, cascading revocation, audit inspection, and manifest validation.
 * `schemas/` — Formal YAML/JSON schemas for capability manifests and wire protocols.
   * [Capability Manifest YAML Schema (v0.1)](schemas/manifest-v0.1.yaml) — Declarative manifest with fail-closed defaults, env allowlists, escalation timeouts, and audit settings.
   * [Capability Manifest JSON Schema (v0.1)](schemas/manifest-v0.1.schema.json) — Machine-readable schema for validating YAML/JSON manifests.
