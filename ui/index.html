@@ -82,6 +82,27 @@
     <div id="approvals-list"><span class="muted">No pending approvals.</span></div>
   </div>
 
+  <!-- Manifest Validator -->
+  <div class="card" style="margin-bottom: 20px;">
+    <h2>
+      Manifest Validator (spec/05)
+      <button class="btn-sim" style="margin:0;padding:4px 8px;font-size:0.75rem;" onclick="loadSampleManifest()">Load Valid Sample</button>
+    </h2>
+    <p class="muted" style="margin-top:0">
+      Paste a candidate JSON manifest to validate required fields, <code>defaultAction: "DENY"</code>, and <code>inheritHostEnv: false</code>.
+    </p>
+    <textarea
+      id="manifest-input"
+      rows="10"
+      style="width:100%;background:#0f172a;color:#f1f5f9;border:1px solid #334155;border-radius:6px;padding:10px;font-family:monospace;font-size:0.8rem;resize:vertical;"
+      placeholder='Paste JSON manifest here, or click "Load Valid Sample"...'
+    ></textarea>
+    <div style="margin-top:10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <button class="btn-session" onclick="validateManifest()">Validate Manifest</button>
+      <div id="manifest-result" style="font-size:0.85rem;"></div>
+    </div>
+  </div>
+
   <!-- Audit Log -->
   <div class="card">
     <h2>Audit Log <button class="btn-sim" style="margin:0;padding:4px 8px;font-size:0.75rem;" onclick="refreshAll()">Refresh</button></h2>
@@ -210,6 +231,54 @@
       activeJti = data.jti;
       document.getElementById("sim-output").textContent = `→ Minted and switched simulator to ${activeJti}`;
       refreshAll();
+    }
+
+    function loadSampleManifest() {
+      const sample = {
+        apiVersion: "oacp/v0.1",
+        kind: "CapabilityManifest",
+        metadata: { name: "vendor-to-portal-sync" },
+        identity: { workloadUri: "oacp://local/agent/data-sync-agent" },
+        environment: { inheritHostEnv: false },
+        capabilities: [
+          {
+            id: "workspace-read",
+            resource: "fs:///workspace/project-a/**",
+            actions: ["fs:read"],
+            onViolation: "DENY"
+          }
+        ],
+        defaultAction: "DENY"
+      };
+      document.getElementById("manifest-input").value = JSON.stringify(sample, null, 2);
+      document.getElementById("manifest-result").textContent = "";
+    }
+
+    async function validateManifest() {
+      const out = document.getElementById("manifest-result");
+      let payload;
+      try {
+        payload = JSON.parse(document.getElementById("manifest-input").value);
+      } catch (e) {
+        out.innerHTML = `<span class="badge badge-DENY">INVALID JSON</span> <span class="muted">${e.message}</span>`;
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API}/v0.1/mgmt/manifests/validate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.valid) {
+          out.innerHTML = `<span class="badge badge-ALLOW">VALID</span> <span class="muted">Passes fail-closed v0.1 checks.</span>`;
+        } else {
+          out.innerHTML = `<span class="badge badge-DENY">INVALID</span> <span class="muted">${data.errors.join(" • ")}</span>`;
+        }
+      } catch (e) {
+        out.innerHTML = `<span class="badge badge-DENY">ERROR</span> <span class="muted">Could not reach Control Plane API on port 8080.</span>`;
+      }
     }
 
     refreshAll();
