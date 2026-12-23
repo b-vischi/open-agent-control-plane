@@ -322,6 +322,34 @@ class OACPHandler(BaseHTTPRequestHandler):
             return
 
         # ------------------------------------------------------------------
+        # 3b. Management API: Mint New Session (Demo Helper)
+        # ------------------------------------------------------------------
+        if path == "/v0.1/mgmt/sessions/mint":
+            new_index = len(SESSIONS) + 1
+            new_jti = f"jti-root-{new_index:03d}"
+            issued = datetime.now(timezone.utc)
+            SESSIONS[new_jti] = {
+                "jti": new_jti,
+                "workloadUri": f"oacp://local/agent/data-sync-agent/inst-{100 + new_index}",
+                "manifestName": "vendor-to-portal-sync",
+                "delegationDepth": 0,
+                "issuedAt": issued.isoformat(),
+                "expiresAt": (issued + timedelta(minutes=15)).isoformat(),
+                "status": "ACTIVE",
+                "capabilities": SESSIONS["jti-root-001"]["capabilities"],
+            }
+            record_audit(
+                "principal://local/human-operator",
+                [new_jti],
+                "session:mint",
+                f"oacp://token/{new_jti}",
+                "ALLOW",
+                "Minted new workload session.",
+            )
+            self._send_json(200, SESSIONS[new_jti])
+            return
+
+        # ------------------------------------------------------------------
         # 4. Management API: Basic Manifest Validation (spec/05)
         # ------------------------------------------------------------------
         if path == "/v0.1/mgmt/manifests/validate":

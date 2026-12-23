@@ -69,10 +69,12 @@
 
     <!-- Active Sessions -->
     <div class="card">
-      <h2>Active Sessions &amp; Kill Switch</h2>
+      <h2>
+        Active Sessions &amp; Kill Switch
+        <button class="btn-session" style="margin:0;padding:4px 8px;font-size:0.75rem;" onclick="mintSession()">+ Mint New Session</button>
+      </h2>
       <div id="sessions-list"><span class="muted">Loading...</span></div>
     </div>
-  </div>
 
   <!-- HITL Queue -->
   <div class="card" style="margin-bottom: 20px;">
@@ -114,7 +116,7 @@
             actor: { workloadUri: "oacp://local/agent/data-sync-agent/inst-101" },
             action,
             resource,
-            context: { jti: "jti-root-001", parentChain: ["jti-root-001"] }
+            context: { jti: activeJti, parentChain: [activeJti] }
           })
         });
         const data = await res.json();
@@ -198,6 +200,16 @@
       } catch (e) {
         document.getElementById("sim-output").textContent = "Disconnected from Control Plane API (127.0.0.1:8080).";
       }
+    }
+
+    let activeJti = "jti-root-001";
+
+    async function mintSession() {
+      const res = await fetch(`${API}/v0.1/mgmt/sessions/mint`, { method: "POST" });
+      const data = await res.json();
+      activeJti = data.jti;
+      document.getElementById("sim-output").textContent = `→ Minted and switched simulator to ${activeJti}`;
+      refreshAll();
     }
 
     refreshAll();
