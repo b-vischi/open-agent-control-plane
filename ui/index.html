@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OACP v0.1 Reference Console (Optional)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --allow: #22c55e;
+      --deny: #ef4444;
+      --suspend: #f59e0b;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); }
+    h1 { margin: 0 0 4px 0; font-size: 1.5rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card h2 { margin: 0 0 12px 0; font-size: 1rem; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+    button { cursor: pointer; border: none; border-radius: 6px; padding: 7px 12px; font-weight: 600; font-size: 0.85rem; transition: opacity 0.15s; }
+    button:hover { opacity: 0.85; }
+    .btn-sim { background: #334155; color: var(--text); margin: 4px 6px 4px 0; }
+    .btn-allow { background: var(--allow); color: #052e16; }
+    .btn-session { background: var(--accent); color: #082f49; }
+    .btn-deny { background: var(--deny); color: #fff; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; display: inline-block; }
+    .badge-ALLOW { background: rgba(34,197,94,0.2); color: var(--allow); }
+    .badge-DENY, .badge-REVOKED { background: rgba(239,68,68,0.2); color: var(--deny); }
+    .badge-SUSPEND_FOR_APPROVAL { background: rgba(245,158,11,0.2); color: var(--suspend); }
+    .badge-ACTIVE { background: rgba(56,189,248,0.2); color: var(--accent); }
+    .item { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; font-size: 0.85rem; }
+    .item-actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 0.8rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    code { background: rgba(15,23,42,0.7); padding: 2px 5px; border-radius: 4px; font-size: 0.8rem; }
+    #sim-output { margin-top: 10px; font-family: monospace; font-size: 0.8rem; color: var(--accent); min-height: 20px; }
+  </style>
+</head>
+<body>
+  <h1>OACP v0.1 Reference Console</h1>
+  <div class="subtitle">
+    Optional Management UI connected to <code>http://127.0.0.1:8080</code> (spec/05) &bull; Control Plane remains 100% functional headlessly.
+  </div>
+
+  <div class="grid">
+    <!-- Simulator -->
+    <div class="card">
+      <h2>Simulate Data Plane Request (spec/04)</h2>
+      <p class="muted" style="margin-top:0">Test how the Control Plane evaluates actions from <code>jti-root-001</code>:</p>
+      <button class="btn-sim" onclick="simulate('fs:read', 'fs:///workspace/project-a/data.json')">
+        fs:read (ALLOW)
+      </button>
+      <button class="btn-sim" onclick="simulate('net:connect', 'net://api.example-vendor.com:443')">
+        net:connect vendor (SUSPEND)
+      </button>
+      <button class="btn-sim" onclick="simulate('net:connect', 'net://unlisted.example.org:443')">
+        net:connect unlisted (DENY)
+      </button>
+      <div id="sim-output"></div>
+    </div>
+
+    <!-- Active Sessions -->
+    <div class="card">
+      <h2>Active Sessions &amp; Kill Switch</h2>
+      <div id="sessions-list"><span class="muted">Loading...</span></div>
+    </div>
+  </div>
+
+  <!-- HITL Queue -->
+  <div class="card" style="margin-bottom: 20px;">
+    <h2>Pending HITL Approvals <span class="muted" id="approval-count">0 pending</span></h2>
+    <div id="approvals-list"><span class="muted">No pending approvals.</span></div>
+  </div>
+
+  <!-- Audit Log -->
+  <div class="card">
+    <h2>Audit Log <button class="btn-sim" style="margin:0;padding:4px 8px;font-size:0.75rem;" onclick="refreshAll()">Refresh</button></h2>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Actor</th>
+            <th>Action &amp; Resource</th>
+            <th>Decision</th>
+            <th>Reason</th>
+          </tr>
+        </thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const API = "http://127.0.0.1:8080";
+
+    async function simulate(action, resource) {
+      const out = document.getElementById("sim-output");
+      try {
+        const res = await fetch(`${API}/v0.1/authorize`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            requestId: "req-" + Math.random().toString(16).slice(2, 8),
+            timestamp: new Date().toISOString(),
+            actor: { workloadUri: "oacp://local/agent/data-sync-agent/inst-101" },
+            action,
+            resource,
+            context: { jti: "jti-root-001", parentChain: ["jti-root-001"] }
+          })
+        });
+        const data = await res.json();
+        out.textContent = `→ Decision: ${data.decision} (${data.reason})`;
+        refreshAll();
+      } catch (e) {
+        out.textContent = "Error: Is poc_control_plane.py running on port 8080?";
+      }
+    }
+
+    async function resolveApproval(approvalId, decision, scope) {
+      await fetch(`${API}/v0.1/mgmt/approvals/${approvalId}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, scope, comment: "Resolved via Reference Console." })
+      });
+      refreshAll();
+    }
+
+    async function revokeSession(jti) {
+      await fetch(`${API}/v0.1/mgmt/revoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jti, reason: "Manual kill switch triggered in Console." })
+      });
+      refreshAll();
+    }
+
+    async function refreshAll() {
+      try {
+        const [sessRes, appRes, audRes] = await Promise.all([
+          fetch(`${API}/v0.1/mgmt/sessions`),
+          fetch(`${API}/v0.1/mgmt/approvals`),
+          fetch(`${API}/v0.1/mgmt/audit`)
+        ]);
+        const { sessions } = await sessRes.json();
+        const { approvals } = await appRes.json();
+        const { events } = await audRes.json();
+
+        // Render Sessions
+        document.getElementById("sessions-list").innerHTML = sessions.map(s => `
+          <div class="item">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <code>${s.jti}</code>
+              <span class="badge badge-${s.status}">${s.status}</span>
+            </div>
+            <div class="muted" style="margin-top:4px;">${s.workloadUri}</div>
+            ${s.status === "ACTIVE" ? `
+              <div class="item-actions">
+                <button class="btn-deny" onclick="revokeSession('${s.jti}')">Revoke Session (Kill Switch)</button>
+              </div>` : ""}
+          </div>
+        `).join("");
+
+        // Render Approvals
+        document.getElementById("approval-count").textContent = `${approvals.length} pending`;
+        document.getElementById("approvals-list").innerHTML = approvals.length === 0
+          ? `<span class="muted">No pending approvals. Trigger "net:connect vendor (SUSPEND)" above to test.</span>`
+          : approvals.map(a => `
+            <div class="item">
+              <div><strong>${a.approvalId}</strong> &bull; <code>${a.action}</code> on <code>${a.resource}</code></div>
+              <div class="muted" style="margin-top:4px;">${a.reason} (Timeout action: ${a.timeoutAction})</div>
+              <div class="item-actions">
+                <button class="btn-allow" onclick="resolveApproval('${a.approvalId}', 'ALLOW', 'once')">Approve (Once)</button>
+                <button class="btn-session" onclick="resolveApproval('${a.approvalId}', 'ALLOW', 'session')">Approve (Session)</button>
+                <button class="btn-deny" onclick="resolveApproval('${a.approvalId}', 'DENY', 'once')">Deny</button>
+              </div>
+            </div>
+          `).join("");
+
+        // Render Audit Log
+        document.getElementById("audit-body").innerHTML = events.map(ev => `
+          <tr>
+            <td class="muted">${new Date(ev.timestamp).toLocaleTimeString()}</td>
+            <td><code>${ev.actor.split("/").pop()}</code></td>
+            <td><code>${ev.action}</code><br/><span class="muted">${ev.resource}</span></td>
+            <td><span class="badge badge-${ev.decision}">${ev.decision}</span></td>
+            <td class="muted">${ev.reason}</td>
+          </tr>
+        `).join("");
+      } catch (e) {
+        document.getElementById("sim-output").textContent = "Disconnected from Control Plane API (127.0.0.1:8080).";
+      }
+    }
+
+    refreshAll();
+    setInterval(refreshAll, 3000);
+  </script>
+</body>
+</html>
