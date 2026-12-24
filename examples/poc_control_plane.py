@@ -22,6 +22,16 @@ import json
 import re
 import uuid
 
+from pathlib import Path
+
+SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "manifest-v0.1.schema.json"
+try:
+    import jsonschema  # Optional: full JSON Schema Draft 2020-12 validation
+except ImportError:
+    jsonschema = None
+
+MANIFEST_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) if SCHEMA_PATH.exists() else None
+
 HOST = "127.0.0.1"
 PORT = 8080
 
@@ -99,6 +109,43 @@ def record_audit(actor: str, chain: list, action: str, resource: str, decision: 
         },
     )
     return audit_id
+
+def validate_manifest_against_schema(manifest: dict) -> list[str]:
+    """Validate a manifest against schemas/manifest-v0.1.schema.json."""
+    if not MANIFEST_SCHEMA:
+        return ["Schema file not found at schemas/manifest-v0.1.schema.json"]
+
+    # Path A: Full validation if `jsonschema` is installed
+    if jsonschema is not None:
+        validator_cls = jsonschema.validators.validator_for(MANIFEST_SCHEMA)
+        validator = validator_cls(MANIFEST_SCHEMA)
+        return [
+            f"{'/'.join(str(p) for p in err.path) or 'root'}: {err.message}"
+            for err in sorted(validator.iter_errors(manifest), key=lambda e: list(e.path))
+        ]
+
+    # Path B: Zero-dependency schema-driven checks (reads directly from the JSON schema)
+    errors = []
+    for key in MANIFEST_SCHEMA.get("required", []):
+        if key not in manifest:
+            errors.append(f"Missing required field: '{key}'")
+
+    props = MANIFEST_SCHEMA.get("properties", {})
+    for field, rule in props.items():
+        if field not in manifest:
+            continue
+        val = manifest[field]
+        if "const" in rule and val != rule["const"]:
+            errors.append(f"'{field}' must be '{rule['const']}' (got '{val}')")
+        if "enum" in rule and val not in rule["enum"]:
+            errors.append(f"'{field}' must be one of {rule['enum']} (got '{val}')")
+
+    # Enforce explicit no-environment-inheritance rule
+    env = manifest.get("environment")
+    if isinstance(env, dict) and env.get("inheritHostEnv") is not False:
+        errors.append("environment.inheritHostEnv MUST be false.")
+
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -350,20 +397,19 @@ class OACPHandler(BaseHTTPRequestHandler):
             return
 
         # ------------------------------------------------------------------
-        # 4. Management API: Basic Manifest Validation (spec/05)
+        # 4. Management API: Schema-Backed Manifest Validation (spec/05)
         # ------------------------------------------------------------------
         if path == "/v0.1/mgmt/manifests/validate":
-            errors = []
-            required_keys = ["apiVersion", "kind", "metadata", "identity", "capabilities", "defaultAction"]
-            for key in required_keys:
-                if key not in body:
-                    errors.append(f"Missing required field: '{key}'")
-            if body.get("defaultAction") != "DENY":
-                errors.append("defaultAction MUST be 'DENY' (fail-closed).")
-            env = body.get("environment", {})
-            if env and env.get("inheritHostEnv") is not False:
-                errors.append("environment.inheritHostEnv MUST be false.")
-            self._send_json(200, {"valid": len(errors) == 0, "errors": errors})
+            errors = validate_manifest_against_schema(body)
+            self._send_json(
+                200,
+                {
+                    "valid": len(errors) == 0,
+                    "validator": "jsonschema" if jsonschema else "stdlib-schema",
+                    "schema": SCHEMA_PATH.name,
+                    "errors": errors,
+                },
+            )
             return
 
         self._send_json(404, {"error": "Not found"})
