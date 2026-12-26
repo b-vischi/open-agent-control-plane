@@ -256,7 +256,9 @@ class OACPHandler(BaseHTTPRequestHandler):
         if path == "/v0.1/authorize":
             req_id = body.get("requestId", f"req-{uuid.uuid4().hex[:8]}")
             actor = body.get("actor", {})
-            workload_uri = actor.get("workloadUri", "oacp://unknown")
+            workload_uri = actor.get("workloadUri", body.get("workloadUri", "oacp://unknown"))
+            action = body.get("action", "unknown")
+            resource = body.get("resource", "unknown")
             ctx = body.get("context", {})
             raw_token = ctx.get("token")
             if raw_token:
@@ -278,8 +280,6 @@ class OACPHandler(BaseHTTPRequestHandler):
                     {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
                 )
                 return
-            action = body.get("action", "")
-            resource = body.get("resource", "")
 
             # Check active revocation list first (fail-closed)
             if jti in REVOKED_JTIS or any(parent in REVOKED_JTIS for parent in chain):
