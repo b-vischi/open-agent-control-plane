@@ -137,7 +137,7 @@
             actor: { workloadUri: "oacp://local/agent/data-sync-agent/inst-101" },
             action,
             resource,
-            context: { jti: activeJti, parentChain: [activeJti] }
+            context: { token: activeToken }
           })
         });
         const data = await res.json();
@@ -174,6 +174,11 @@
           fetch(`${API}/v0.1/mgmt/audit`)
         ]);
         const { sessions } = await sessRes.json();
+        if (!activeToken && sessions.length > 0) {
+          const match = sessions.find(s => s.jti === activeJti) || sessions[0];
+          activeJti = match.jti;
+          activeToken = match.token || "";
+        }
         const { approvals } = await appRes.json();
         const { events } = await audRes.json();
 
@@ -224,12 +229,14 @@
     }
 
     let activeJti = "jti-root-001";
+    let activeToken = "";
 
     async function mintSession() {
       const res = await fetch(`${API}/v0.1/mgmt/sessions/mint`, { method: "POST" });
       const data = await res.json();
       activeJti = data.jti;
-      document.getElementById("sim-output").textContent = `→ Minted and switched simulator to ${activeJti}`;
+      activeToken = data.token;
+      document.getElementById("sim-output").textContent = `→ Minted signed token for ${activeJti}`;
       refreshAll();
     }
 

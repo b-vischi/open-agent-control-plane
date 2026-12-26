@@ -23,6 +23,10 @@ import re
 import uuid
 
 from pathlib import Path
+import base64
+import hashlib
+import hmac
+import secrets
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "manifest-v0.1.schema.json"
 try:
@@ -34,6 +38,9 @@ MANIFEST_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) if SCHEMA_
 
 HOST = "127.0.0.1"
 PORT = 8080
+
+# Ephemeral HMAC-SHA256 signing key (regenerated on restart in POC)
+SIGNING_KEY = secrets.token_bytes(32)
 
 # ---------------------------------------------------------------------------
 # In-Memory State (Reset on Restart)
@@ -92,7 +99,6 @@ def resource_matches(pattern: str, target: str) -> bool:
         return target.startswith(pattern[:-3])
     return pattern == target
 
-
 def record_audit(actor: str, chain: list, action: str, resource: str, decision: str, reason: str) -> str:
     audit_id = f"aud-{uuid.uuid4().hex[:6]}"
     AUDIT_LOG.insert(
@@ -109,6 +115,45 @@ def record_audit(actor: str, chain: list, action: str, resource: str, decision: 
         },
     )
     return audit_id
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(data: str) -> bytes:
+    padding = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + padding)
+
+
+def mint_signed_token(claims: dict) -> str:
+    header = {"alg": "HS256", "typ": "OACP+JWT"}
+    h_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+    p_b64 = _b64url_encode(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+    sig = hmac.new(SIGNING_KEY, signing_input, hashlib.sha256).digest()
+    return f"{h_b64}.{p_b64}.{_b64url_encode(sig)}"
+
+
+def verify_signed_token(token: str) -> tuple[dict | None, str | None]:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None, "Malformed token structure."
+    h_b64, p_b64, sig_b64 = parts
+    signing_input = f"{h_b64}.{p_b64}".encode("ascii")
+    expected_sig = _b64url_encode(hmac.new(SIGNING_KEY, signing_input, hashlib.sha256).digest())
+    if not hmac.compare_digest(sig_b64, expected_sig):
+        return None, "Invalid token signature (tampered or forged)."
+
+    try:
+        claims = json.loads(_b64url_decode(p_b64).decode("utf-8"))
+    except (ValueError, json.JSONDecodeError):
+        return None, "Invalid token payload encoding."
+
+    exp = claims.get("exp")
+    if isinstance(exp, (int, float)) and datetime.now(timezone.utc).timestamp() > exp:
+        return None, "Token has expired."
+
+    return claims, None
 
 def validate_manifest_against_schema(manifest: dict) -> list[str]:
     """Validate a manifest against schemas/manifest-v0.1.schema.json."""
@@ -147,6 +192,12 @@ def validate_manifest_against_schema(manifest: dict) -> list[str]:
 
     return errors
 
+SESSIONS["jti-root-001"]["token"] = mint_signed_token({
+    "jti": "jti-root-001",
+    "sub": SESSIONS["jti-root-001"]["workloadUri"],
+    "prf": [],
+    "exp": int((now + timedelta(minutes=15)).timestamp()),
+})
 
 # ---------------------------------------------------------------------------
 # HTTP Request Handler
@@ -206,8 +257,27 @@ class OACPHandler(BaseHTTPRequestHandler):
             req_id = body.get("requestId", f"req-{uuid.uuid4().hex[:8]}")
             actor = body.get("actor", {})
             workload_uri = actor.get("workloadUri", "oacp://unknown")
-            jti = body.get("context", {}).get("jti", "jti-root-001")
-            chain = body.get("context", {}).get("parentChain", [jti])
+            ctx = body.get("context", {})
+            raw_token = ctx.get("token")
+            if raw_token:
+                claims, err = verify_signed_token(raw_token)
+                if err:
+                    aud = record_audit(workload_uri, [], action, resource, "DENY", err)
+                    self._send_json(
+                        200,
+                        {"requestId": req_id, "decision": "DENY", "reason": err, "auditId": aud},
+                    )
+                    return
+                jti = claims["jti"]
+                chain = claims.get("prf", []) + [jti]
+            else:
+                reason = "Missing signed token; fail-closed defaultAction is DENY."
+                aud = record_audit(workload_uri, [], action, resource, "DENY", reason)
+                self._send_json(
+                    200,
+                    {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
+                )
+                return
             action = body.get("action", "")
             resource = body.get("resource", "")
 
@@ -385,6 +455,12 @@ class OACPHandler(BaseHTTPRequestHandler):
                 "status": "ACTIVE",
                 "capabilities": SESSIONS["jti-root-001"]["capabilities"],
             }
+            SESSIONS[new_jti]["token"] = mint_signed_token({
+                "jti": new_jti,
+                "sub": SESSIONS[new_jti]["workloadUri"],
+                "prf": [],
+                "exp": int((issued + timedelta(minutes=15)).timestamp()),
+            })
             record_audit(
                 "principal://local/human-operator",
                 [new_jti],
