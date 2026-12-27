@@ -473,6 +473,62 @@ class OACPHandler(BaseHTTPRequestHandler):
             return
 
         # ------------------------------------------------------------------
+        # 3c. Management API: Delegate Child Session (prf chain)
+        # ------------------------------------------------------------------
+        if path == "/v0.1/mgmt/sessions/delegate":
+            parent_token = body.get("parentToken", "")
+            claims, err = verify_signed_token(parent_token)
+            if err:
+                self._send_json(401, {"error": f"Invalid parentToken: {err}"})
+                return
+
+            parent_jti = claims["jti"]
+            parent_chain = claims.get("prf", []) + [parent_jti]
+
+            # Fail-closed: cannot delegate from a revoked parent or chain
+            if any(j in REVOKED_JTIS for j in parent_chain):
+                self._send_json(403, {"error": "Cannot delegate from a revoked session chain."})
+                return
+
+            parent_session = SESSIONS.get(parent_jti, {})
+            new_index = len(SESSIONS) + 1
+            child_jti = f"jti-sub-{new_index:03d}"
+            issued = datetime.now(timezone.utc)
+            child_workload = body.get(
+                "childWorkloadUri",
+                f"oacp://local/agent/sub-worker/inst-{200 + new_index}",
+            )
+            # Narrower capabilities can be passed; default to parent's if omitted
+            child_caps = body.get("capabilities", parent_session.get("capabilities", []))
+
+            SESSIONS[child_jti] = {
+                "jti": child_jti,
+                "workloadUri": child_workload,
+                "manifestName": parent_session.get("manifestName", "delegated-subtask"),
+                "delegationDepth": len(parent_chain),
+                "issuedAt": issued.isoformat(),
+                "expiresAt": (issued + timedelta(minutes=10)).isoformat(),
+                "status": "ACTIVE",
+                "capabilities": child_caps,
+            }
+            SESSIONS[child_jti]["token"] = mint_signed_token({
+                "jti": child_jti,
+                "sub": child_workload,
+                "prf": parent_chain,
+                "exp": int((issued + timedelta(minutes=10)).timestamp()),
+            })
+            record_audit(
+                claims.get("sub", parent_jti),
+                parent_chain + [child_jti],
+                "session:delegate",
+                f"oacp://token/{child_jti}",
+                "ALLOW",
+                f"Delegated child session (depth {len(parent_chain)}) from {parent_jti}.",
+            )
+            self._send_json(200, SESSIONS[child_jti])
+            return
+
+        # ------------------------------------------------------------------
         # 4. Management API: Schema-Backed Manifest Validation (spec/05)
         # ------------------------------------------------------------------
         if path == "/v0.1/mgmt/manifests/validate":

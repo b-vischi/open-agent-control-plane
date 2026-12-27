@@ -100,6 +100,33 @@ def run_demo() -> None:
     except OACPAuthorizationError as e:
         print(f"  -> BLOCKED: {e}\n")
 
+    # 5. Delegate a child session (sub-agent)
+    print("Test 4: Delegated child session (prf chain)...")
+    child = _http_post(
+        "/v0.1/mgmt/sessions/delegate",
+        {
+            "parentToken": token,
+            "childWorkloadUri": "oacp://local/agent/sub-worker-01",
+        },
+    )
+    child_token = child["token"]
+    child_workload = child["workloadUri"]
+    print(f"  -> Delegated {child['jti']} (depth {child['delegationDepth']})")
+    try:
+        result = guarded_read_file(child_token, child_workload, "fs:///workspace/project-a/data.csv")
+        print(f"  -> {result}\n")
+    except OACPAuthorizationError as e:
+        print(f"  -> BLOCKED: {e}\n")
+
+    # 6. Revoke ONLY the root parent session and verify the child is killed too
+    print(f"Test 5: Cascading revocation (killing root {session['jti']})...")
+    _http_post("/v0.1/mgmt/revoke", {"jti": session["jti"]})
+    try:
+        result = guarded_read_file(child_token, child_workload, "fs:///workspace/project-a/data.csv")
+        print(f"  -> {result}\n")
+    except OACPAuthorizationError as e:
+        print(f"  -> BLOCKED: {e}\n")
+
 
 if __name__ == "__main__":
     run_demo()
