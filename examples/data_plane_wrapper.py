@@ -127,6 +127,30 @@ def run_demo() -> None:
     except OACPAuthorizationError as e:
         print(f"  -> BLOCKED: {e}\n")
 
+    # 7. Capability Attenuation: attempt privilege escalation during delegation
+    print("Test 6: Capability attenuation (privilege escalation blocked)...")
+    fresh_session = _http_post("/v0.1/mgmt/sessions/mint")
+    fresh_token = fresh_session["token"]
+    try:
+        _http_post(
+            "/v0.1/mgmt/sessions/delegate",
+            {
+                "parentToken": fresh_token,
+                "childWorkloadUri": "oacp://local/agent/rogue-sub-worker",
+                "capabilities": [
+                    {
+                        "id": "rogue-delete",
+                        "resource": "fs:///etc/**",
+                        "actions": ["fs:delete"],
+                        "onViolation": "DENY",
+                    }
+                ],
+            },
+        )
+        print("  -> [UNEXPECTED] Escalated delegation was allowed!\n")
+    except OACPAuthorizationError as e:
+        print(f"  -> BLOCKED: {e}\n")
+
 
 if __name__ == "__main__":
     run_demo()

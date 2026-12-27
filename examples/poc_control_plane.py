@@ -155,6 +155,45 @@ def verify_signed_token(token: str) -> tuple[dict | None, str | None]:
 
     return claims, None
 
+def _resource_is_subset(child_res: str, parent_res: str) -> bool:
+    """Return True if child_res is equal to or strictly narrower than parent_res."""
+    if child_res == parent_res:
+        return True
+    if parent_res.endswith("/**"):
+        prefix = parent_res[:-2]  # keep trailing slash, e.g. fs:///workspace/project-a/
+        return child_res.startswith(prefix)
+    if parent_res.endswith("*"):
+        prefix = parent_res[:-1]
+        return child_res.startswith(prefix)
+    return False
+
+
+def is_attenuated_subset(requested_caps: list, parent_caps: list) -> tuple[bool, str | None]:
+    """Verify every requested child capability (resource + actions) is allowed by parent."""
+    for child in requested_caps:
+        if not isinstance(child, dict):
+            return False, f"Malformed capability entry: {child}"
+
+        c_resource = child.get("resource")
+        c_actions = child.get("actions")
+        if not c_resource or not isinstance(c_actions, list) or not c_actions:
+            return False, f"Malformed capability entry: {child}"
+
+        # Every action requested on this resource must be covered by a parent capability
+        for c_action in c_actions:
+            allowed = any(
+                (c_action in p.get("actions", []) or "*" in p.get("actions", []))
+                and _resource_is_subset(c_resource, p.get("resource", ""))
+                for p in parent_caps
+                if isinstance(p, dict)
+            )
+            if not allowed:
+                return (
+                    False,
+                    f"Privilege escalation denied: '{c_action}' on '{c_resource}' exceeds parent scope.",
+                )
+    return True, None
+
 def validate_manifest_against_schema(manifest: dict) -> list[str]:
     """Validate a manifest against schemas/manifest-v0.1.schema.json."""
     if not MANIFEST_SCHEMA:
@@ -498,8 +537,27 @@ class OACPHandler(BaseHTTPRequestHandler):
                 "childWorkloadUri",
                 f"oacp://local/agent/sub-worker/inst-{200 + new_index}",
             )
+            parent_caps = parent_session.get("capabilities", [])
             # Narrower capabilities can be passed; default to parent's if omitted
-            child_caps = body.get("capabilities", parent_session.get("capabilities", []))
+            child_caps = body.get("capabilities", parent_caps)
+
+            # Fail-closed: verify child_caps is a valid subset of parent_caps
+            if not isinstance(child_caps, list):
+                self._send_json(400, {"error": "'capabilities' must be a list."})
+                return
+
+            ok, att_err = is_attenuated_subset(child_caps, parent_caps)
+            if not ok:
+                record_audit(
+                    claims.get("sub", parent_jti),
+                    parent_chain,
+                    "session:delegate",
+                    "oacp://token/denied-escalation",
+                    "DENY",
+                    att_err,
+                )
+                self._send_json(403, {"error": att_err})
+                return
 
             SESSIONS[child_jti] = {
                 "jti": child_jti,
