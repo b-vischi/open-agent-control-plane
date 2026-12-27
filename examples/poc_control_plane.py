@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import uuid
+import sqlite3
 
 from pathlib import Path
 import base64
@@ -47,6 +48,77 @@ SIGNING_KEY = secrets.token_bytes(32)
 # ---------------------------------------------------------------------------
 REVOKED_JTIS = set()
 SESSION_APPROVALS = set()  # (jti, action, resource)
+
+DB_PATH = Path(__file__).parent / "oacp_state.db"
+
+
+def init_db() -> None:
+    """Create SQLite tables if they don't exist yet."""
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                jti TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS revoked_jtis (
+                jti TEXT PRIMARY KEY,
+                revoked_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def db_save_session(jti: str, session_data: dict) -> None:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (jti, data) VALUES (?, ?)",
+            (jti, json.dumps(session_data)),
+        )
+        conn.commit()
+
+
+def db_add_revoked(jti: str) -> None:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO revoked_jtis (jti, revoked_at) VALUES (?, ?)",
+            (jti, datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+
+
+def db_append_audit(entry: dict) -> None:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO audit_log (entry) VALUES (?)",
+            (json.dumps(entry),),
+        )
+        conn.commit()
+
+
+def load_state_from_db() -> None:
+    """Hydrate in-memory SESSIONS, REVOKED_JTIS, and AUDIT_LOG from SQLite on startup."""
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        for jti, data_json in conn.execute("SELECT jti, data FROM sessions"):
+            SESSIONS[jti] = json.loads(data_json)
+        for (jti,) in conn.execute("SELECT jti FROM revoked_jtis"):
+            REVOKED_JTIS.add(jti)
+        for (entry_json,) in conn.execute("SELECT entry FROM audit_log ORDER BY id ASC"):
+            AUDIT_LOG.append(json.loads(entry_json))
 
 now = datetime.now(timezone.utc)
 SESSIONS = {
@@ -101,19 +173,18 @@ def resource_matches(pattern: str, target: str) -> bool:
 
 def record_audit(actor: str, chain: list, action: str, resource: str, decision: str, reason: str) -> str:
     audit_id = f"aud-{uuid.uuid4().hex[:6]}"
-    AUDIT_LOG.insert(
-        0,
-        {
-            "auditId": audit_id,
-            "timestamp": utc_now_iso(),
-            "actor": actor,
-            "chain": chain,
-            "action": action,
-            "resource": resource,
-            "decision": decision,
-            "reason": reason,
-        },
-    )
+    entry = {
+        "auditId": audit_id,
+        "timestamp": utc_now_iso(),
+        "actor": actor,
+        "chain": chain,
+        "action": action,
+        "resource": resource,
+        "decision": decision,
+        "reason": reason,
+    }
+    AUDIT_LOG.insert(0, entry)
+    db_append_audit(entry)
     return audit_id
 
 def _b64url_encode(data: bytes) -> str:
@@ -466,6 +537,8 @@ class OACPHandler(BaseHTTPRequestHandler):
 
             REVOKED_JTIS.add(jti)
             SESSIONS[jti]["status"] = "REVOKED"
+            db_add_revoked(jti)
+            db_save_session(jti, SESSIONS[jti])
             record_audit(
                 "principal://local/human-operator",
                 [jti],
@@ -500,6 +573,15 @@ class OACPHandler(BaseHTTPRequestHandler):
                 "prf": [],
                 "exp": int((issued + timedelta(minutes=15)).timestamp()),
             })
+            db_save_session(new_jti, SESSIONS[new_jti])
+            record_audit(
+                "principal://local/human-operator",
+                [new_jti],
+                "session:mint",
+                f"oacp://token/{new_jti}",
+                "ALLOW",
+                "Minted new workload session.",
+            )
             record_audit(
                 "principal://local/human-operator",
                 [new_jti],
@@ -575,6 +657,7 @@ class OACPHandler(BaseHTTPRequestHandler):
                 "prf": parent_chain,
                 "exp": int((issued + timedelta(minutes=10)).timestamp()),
             })
+            db_save_session(child_jti, SESSIONS[child_jti])
             record_audit(
                 claims.get("sub", parent_jti),
                 parent_chain + [child_jti],
@@ -609,6 +692,7 @@ class OACPHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    load_state_from_db()
     server = ThreadingHTTPServer((HOST, PORT), OACPHandler)
     print(f"OACP v0.1 POC Control Plane running on http://{HOST}:{PORT}")
     print("Press Ctrl+C to stop.")
