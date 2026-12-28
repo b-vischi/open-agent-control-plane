@@ -602,14 +602,6 @@ class OACPHandler(BaseHTTPRequestHandler):
                 "ALLOW",
                 "Minted new workload session.",
             )
-            record_audit(
-                "principal://local/human-operator",
-                [new_jti],
-                "session:mint",
-                f"oacp://token/{new_jti}",
-                "ALLOW",
-                "Minted new workload session.",
-            )
             self._send_json(200, SESSIONS[new_jti])
             return
 
