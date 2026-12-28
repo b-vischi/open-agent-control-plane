@@ -4,6 +4,8 @@
 
 A vendor-neutral, infrastructure-level **Control Plane** and **capability-based permission standard** for autonomous AI agents.
 
+![OACP Reference Console UI](docs/console-ui.png)
+
 ## The Problem
 Modern AI agents are increasingly given access to operating systems, local filesystems, networks, and other agents. While protocols exist to *connect* agents to tools and each other, there is no open, vendor-neutral standard at the **infrastructure and security layer** to govern *what* an agent is allowed to do, *for how long*, and *under whose authority*.
 
