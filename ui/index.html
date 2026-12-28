@@ -106,6 +106,18 @@
   <!-- Audit Log -->
   <div class="card">
     <h2>Audit Log <button class="btn-sim" style="margin:0;padding:4px 8px;font-size:0.75rem;" onclick="refreshAll()">Refresh</button></h2>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <select id="audit-decision-filter" onchange="renderAuditLog()"
+        style="background:#0f172a;color:#f1f5f9;border:1px solid #334155;border-radius:6px;padding:4px 8px;font-size:0.8rem;">
+        <option value="ALL">All Decisions</option>
+        <option value="ALLOW">ALLOW only</option>
+        <option value="DENY">DENY only</option>
+      </select>
+      <input id="audit-search" type="text" oninput="renderAuditLog()"
+        placeholder="Filter actor, action, resource, reason..."
+        style="flex:1;min-width:200px;background:#0f172a;color:#f1f5f9;border:1px solid #334155;border-radius:6px;padding:4px 8px;font-size:0.8rem;" />
+      <span id="audit-count" class="muted" style="font-size:0.75rem;"></span>
+    </div>
     <div style="overflow-x:auto;">
       <table>
         <thead>
@@ -166,6 +178,39 @@
       refreshAll();
     }
 
+    let cachedAuditEvents = [];
+
+    function renderAuditLog() {
+      const decision = document.getElementById("audit-decision-filter")?.value || "ALL";
+      const query = (document.getElementById("audit-search")?.value || "").trim().toLowerCase();
+
+      const filtered = cachedAuditEvents.filter(ev => {
+        if (decision !== "ALL" && ev.decision !== decision) return false;
+        if (!query) return true;
+        const haystack = [ev.actor, ev.action, ev.resource, ev.reason, (ev.chain || []).join(" ")]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(query);
+      });
+
+      const countEl = document.getElementById("audit-count");
+      if (countEl) {
+        countEl.textContent = `${filtered.length} of ${cachedAuditEvents.length} events`;
+      }
+
+      document.getElementById("audit-body").innerHTML = filtered.length === 0
+        ? `<tr><td colspan="5" class="muted" style="text-align:center;">No matching audit events.</td></tr>`
+        : filtered.map(ev => `
+          <tr>
+            <td class="muted">${new Date(ev.timestamp).toLocaleTimeString()}</td>
+            <td><code>${ev.actor.split("/").pop()}</code></td>
+            <td><code>${ev.action}</code><br/><span class="muted">${ev.resource}</span></td>
+            <td><span class="badge badge-${ev.decision}">${ev.decision}</span></td>
+            <td class="muted">${ev.reason}</td>
+          </tr>
+        `).join("");
+    }
+
     async function refreshAll() {
       try {
         const [sessRes, appRes, audRes] = await Promise.all([
@@ -182,20 +227,31 @@
         const { approvals } = await appRes.json();
         const { events } = await audRes.json();
 
-        // Render Sessions
-        document.getElementById("sessions-list").innerHTML = sessions.map(s => `
-          <div class="item">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <code>${s.jti}</code>
-              <span class="badge badge-${s.status}">${s.status}</span>
+        // Render Sessions (with delegation depth indentation)
+        document.getElementById("sessions-list").innerHTML = sessions.map(s => {
+          const depth = Number(s.delegationDepth || 0);
+          const indentPx = depth * 22;
+          const borderStyle = depth > 0
+            ? `margin-left:${indentPx}px;border-left:2px solid #334155;padding-left:10px;`
+            : "";
+          const prefix = depth > 0 ? `<span class="muted" style="margin-right:4px;">&#8627;</span>` : "";
+          const depthBadge = depth > 0
+            ? `<span class="muted" style="font-size:0.72rem;margin-left:6px;">depth ${depth}</span>`
+            : `<span class="muted" style="font-size:0.72rem;margin-left:6px;">root</span>`;
+          return `
+            <div class="item" style="${borderStyle}">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div>${prefix}<code>${s.jti}</code>${depthBadge}</div>
+                <span class="badge badge-${s.status}">${s.status}</span>
+              </div>
+              <div class="muted" style="margin-top:4px;">${s.workloadUri}</div>
+              ${s.status === "ACTIVE" ? `
+                <div class="item-actions">
+                  <button class="btn-deny" onclick="revokeSession('${s.jti}')">Revoke Session (Kill Switch)</button>
+                </div>` : ""}
             </div>
-            <div class="muted" style="margin-top:4px;">${s.workloadUri}</div>
-            ${s.status === "ACTIVE" ? `
-              <div class="item-actions">
-                <button class="btn-deny" onclick="revokeSession('${s.jti}')">Revoke Session (Kill Switch)</button>
-              </div>` : ""}
-          </div>
-        `).join("");
+          `;
+        }).join("");
 
         // Render Approvals
         document.getElementById("approval-count").textContent = `${approvals.length} pending`;
@@ -213,16 +269,9 @@
             </div>
           `).join("");
 
-        // Render Audit Log
-        document.getElementById("audit-body").innerHTML = events.map(ev => `
-          <tr>
-            <td class="muted">${new Date(ev.timestamp).toLocaleTimeString()}</td>
-            <td><code>${ev.actor.split("/").pop()}</code></td>
-            <td><code>${ev.action}</code><br/><span class="muted">${ev.resource}</span></td>
-            <td><span class="badge badge-${ev.decision}">${ev.decision}</span></td>
-            <td class="muted">${ev.reason}</td>
-          </tr>
-        `).join("");
+        // Cache & Render Audit Log
+        cachedAuditEvents = events || [];
+        renderAuditLog();
       } catch (e) {
         document.getElementById("sim-output").textContent = "Disconnected from Control Plane API (127.0.0.1:8080).";
       }
