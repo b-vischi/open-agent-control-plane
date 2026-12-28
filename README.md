@@ -27,10 +27,34 @@ Modern AI agents are increasingly given access to operating systems, local files
 * `diagrams/` — Architecture and sequence diagrams.
   * [OACP Reference Architecture (v0.1)](diagrams/architecture.md) — Mermaid flowchart of trust boundaries and request flow.
   * [Authorization & Escalation Sequence (v0.1)](diagrams/sequence-authz.md) — Mermaid sequence diagram tracing `ALLOW`, `DENY`, and `SUSPEND_FOR_APPROVAL` flows.
-* Examples (`examples/`)
-  * [POC Control Plane Server](examples/poc_control_plane.py) — Lightweight, zero-dependency Python server implementing both the Data Plane authorization protocol (`spec/04`) and the optional Management API (`spec/05`) in memory for local testing (`python3 examples/poc_control_plane.py`).
-* Optional Reference UI (`ui/`)
-  * [Reference Console UI](ui/index.html) — Optional, single-file web console that connects to the Management API (`http://127.0.0.1:8080`) for simulating Data Plane requests, resolving `SUSPEND_FOR_APPROVAL` escalations, inspecting audit logs, and triggering session revocation. Not required for headless operation.
+* `examples/` — Reference implementations and local testing utilities.
+  * [POC Control Plane Server](examples/poc_control_plane.py) — Lightweight, zero-dependency Python server implementing both the Data Plane authorization protocol (`spec/04`) and the optional Management API (`spec/05`), backed by SQLite persistence (`examples/oacp_state.db`) for sessions, revocations, and audit logs.
+* `ui/` — Optional Reference UI.
+  * [Reference Console UI](ui/index.html) — Single-file web console connecting to the Management API (`http://127.0.0.1:8080`) for simulating Data Plane requests, viewing delegation trees (`delegationDepth` nesting), resolving `SUSPEND_FOR_APPROVAL` escalations, validating manifests, filtering audit logs, and triggering session revocation. Not required for headless operation.
+
+## Quickstart (Local POC)
+
+Requires Python 3.10+ (stdlib only—no external packages).
+
+1. **Start the Control Plane:**
+   ```bash
+   python examples/poc_control_plane.py
+   ```
+   On first run, this creates two gitignored local files:
+   - `examples/oacp_state.db` — SQLite store for sessions, revocation lists, and audit logs.
+   - `examples/.oacp_key` — Auto-generated HMAC-SHA256 signing key so issued tokens remain valid across restarts.
+
+2. **Open the Reference Console UI:**
+   Open `ui/index.html` in a browser to mint/revoke sessions, inspect the delegation tree, validate manifests, approve HITL escalations, and filter the audit log.
+
+3. **Run the Data Plane demo (optional):**
+   ```bash
+   python examples/data_plane_wrapper.py
+   ```
+
+### Configuration & Reset
+- **Custom signing key:** Set `OACP_SIGNING_KEY` (hex string or plain UTF-8) in your environment to override the local `examples/.oacp_key` file.
+- **Reset local state:** Stop the server and delete `examples/oacp_state.db` (and optionally `examples/.oacp_key`) to start from a clean slate.
 
 ## License
 Licensed under the [Apache License 2.0](LICENSE).
