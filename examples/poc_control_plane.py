@@ -22,6 +22,7 @@ import json
 import re
 import uuid
 import sqlite3
+import os
 
 from pathlib import Path
 import base64
@@ -40,8 +41,27 @@ MANIFEST_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) if SCHEMA_
 HOST = "127.0.0.1"
 PORT = 8080
 
-# Ephemeral HMAC-SHA256 signing key (regenerated on restart in POC)
-SIGNING_KEY = secrets.token_bytes(32)
+KEY_PATH = Path(__file__).parent / ".oacp_key"
+
+
+def load_or_create_signing_key() -> bytes:
+    """Load HMAC signing key from OACP_SIGNING_KEY env var, local key file, or generate once."""
+    env_key = os.environ.get("OACP_SIGNING_KEY", "").strip()
+    if env_key:
+        try:
+            return bytes.fromhex(env_key)
+        except ValueError:
+            return env_key.encode("utf-8")
+
+    if KEY_PATH.exists():
+        return bytes.fromhex(KEY_PATH.read_text(encoding="utf-8").strip())
+
+    new_key = secrets.token_bytes(32)
+    KEY_PATH.write_text(new_key.hex(), encoding="utf-8")
+    return new_key
+
+
+SIGNING_KEY = load_or_create_signing_key()
 
 # ---------------------------------------------------------------------------
 # In-Memory State (Reset on Restart)
