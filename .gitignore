@@ -4,3 +4,5 @@ examples/oacp_state.db
 examples/.oacp_key
 
 examples/.oacp_key
+
+*.egg-info/
