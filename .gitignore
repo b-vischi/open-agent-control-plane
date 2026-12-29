@@ -6,3 +6,6 @@ examples/.oacp_key
 examples/.oacp_key
 
 *.egg-info/
+
+__pycache__/
+*.pyc
