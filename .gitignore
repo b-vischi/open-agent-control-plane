@@ -9,3 +9,5 @@ examples/.oacp_key
 
 __pycache__/
 *.pyc
+
+audit.jsonl

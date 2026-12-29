@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 import uuid
 import os
+import datetime
+import time
 
 PROXY_HOST = "127.0.0.1"
 PROXY_PORT = 8081
@@ -30,6 +32,34 @@ POLICY_MAP_PATH = os.environ.get(
     "OACP_MCP_POLICY_MAP",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_policy_map.json"),
 )
+
+AUDIT_LOG_PATH = os.environ.get("OACP_AUDIT_LOG", "audit.jsonl")
+
+def write_audit_event(
+    request_id,
+    action: str,
+    resource: str,
+    decision: str,
+    reason: str = "",
+    latency_ms: float | None = None,
+) -> None:
+    record = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "request_id": request_id,
+        "action": action,
+        "resource": resource,
+        "decision": decision,
+        "reason": reason,
+    }
+    if latency_ms is not None:
+        record["latency_ms"] = round(latency_ms, 2)
+
+    line = json.dumps(record) + "\n"
+    if AUDIT_LOG_PATH == "-":
+        print(line, end="", flush=True)
+    else:
+        with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
 
 
 def load_policy_map(path: str = POLICY_MAP_PATH) -> dict:
@@ -140,10 +170,21 @@ class MCPProxyHandler(BaseHTTPRequestHandler):
         token = self._extract_bearer_token()
         action, resource = map_mcp_to_oacp(rpc)
 
+        start_time = time.perf_counter()
         authz = authorize_with_control_plane(action, resource, token)
+        latency_ms = (time.perf_counter() - start_time) * 1000
+
         decision = authz.get("decision", "DENY")
         reason = authz.get("reason", "No reason provided.")
 
+        write_audit_event(
+            request_id=rpc_id,
+            action=action,
+            resource=resource,
+            decision=decision,
+            reason=reason,
+            latency_ms=latency_ms,
+        )
         print(f"[MCP PROXY] {action} on {resource} -> {decision} ({reason})")
 
         if decision == "ALLOW":
