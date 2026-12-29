@@ -14,6 +14,7 @@ import json
 import urllib.error
 import urllib.request
 import uuid
+import os
 
 PROXY_HOST = "127.0.0.1"
 PROXY_PORT = 8081
@@ -21,12 +22,20 @@ PROXY_PORT = 8081
 CONTROL_PLANE_URL = "http://127.0.0.1:8080/v0.1/authorize"
 UPSTREAM_MCP_URL = "http://127.0.0.1:8082/mcp"
 
-# Demo mapping: translate MCP tool calls into OACP (action, resource) pairs.
-# This lets you reuse the existing jti-root-001 session capabilities immediately.
-TOOL_POLICY_MAP = {
-    "read_file": lambda args: ("fs:read", args.get("uri", "fs:///unknown")),
-    "connect_vendor": lambda args: ("net:connect", args.get("url", "net://api.example-vendor.com:443")),
-}
+POLICY_MAP_PATH = os.environ.get(
+    "OACP_MCP_POLICY_MAP",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp_policy_map.json"),
+)
+
+
+def load_policy_map(path: str = POLICY_MAP_PATH) -> dict:
+    """Load MCP-to-OACP tool mappings from a JSON manifest file."""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data.get("tools", {})
+
+
+TOOL_POLICY_MAP = load_policy_map()
 
 
 def map_mcp_to_oacp(rpc: dict) -> tuple[str, str]:
@@ -40,8 +49,13 @@ def map_mcp_to_oacp(rpc: dict) -> tuple[str, str]:
     if method == "tools/call":
         tool_name = params.get("name", "unknown")
         args = params.get("arguments", {}) or {}
-        if tool_name in TOOL_POLICY_MAP:
-            return TOOL_POLICY_MAP[tool_name](args)
+        rule = TOOL_POLICY_MAP.get(tool_name)
+        if rule:
+            action = rule["action"]
+            res_arg = rule.get("resource_arg")
+            default_res = rule.get("default_resource", f"mcp://upstream/{tool_name}")
+            resource = args.get(res_arg, default_res) if res_arg else default_res
+            return action, resource
         return "mcp:tool_call", f"mcp://upstream/{tool_name}"
 
     return f"mcp:{method}", "mcp://upstream"

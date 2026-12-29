@@ -1,0 +1,16 @@
+{
+  "version": "0.1",
+  "description": "Maps MCP tool calls to OACP (action, resource) pairs for the proxy adapter.",
+  "tools": {
+    "read_file": {
+      "action": "fs:read",
+      "resource_arg": "uri",
+      "default_resource": "fs:///unknown"
+    },
+    "connect_vendor": {
+      "action": "net:connect",
+      "resource_arg": "url",
+      "default_resource": "net://api.example-vendor.com:443"
+    }
+  }
+}
