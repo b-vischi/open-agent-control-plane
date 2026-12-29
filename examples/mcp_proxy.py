@@ -19,8 +19,12 @@ import os
 PROXY_HOST = "127.0.0.1"
 PROXY_PORT = 8081
 
-CONTROL_PLANE_URL = "http://127.0.0.1:8080/v0.1/authorize"
-UPSTREAM_MCP_URL = "http://127.0.0.1:8082/mcp"
+CONTROL_PLANE_URL = os.environ.get(
+    "CONTROL_PLANE_URL", "http://127.0.0.1:8080/v0.1/authorize"
+)
+UPSTREAM_MCP_URL = os.environ.get(
+    "UPSTREAM_MCP_URL", "http://127.0.0.1:8082/mcp"
+)
 
 POLICY_MAP_PATH = os.environ.get(
     "OACP_MCP_POLICY_MAP",
@@ -173,7 +177,7 @@ class MCPProxyHandler(BaseHTTPRequestHandler):
         print(f"[MCP PROXY] {self.address_string()} - {fmt % args}")
 
 
-if __name__ == "__main__":
+def main():
     server = ThreadingHTTPServer((PROXY_HOST, PROXY_PORT), MCPProxyHandler)
     print(f"OACP MCP Proxy running on http://{PROXY_HOST}:{PROXY_PORT}/mcp")
     print(f"  -> Control Plane: {CONTROL_PLANE_URL}")
@@ -184,3 +188,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\nShutting down.")
         server.server_close()
+
+
+if __name__ == "__main__":
+    main()

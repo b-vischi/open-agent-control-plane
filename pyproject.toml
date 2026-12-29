@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oacp-proxy"
+version = "0.1.0"
+description = "Zero-dependency OACP v0.1 capability-based authorization Control Plane and MCP Proxy sidecar."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+oacp-control-plane = "examples.poc_control_plane:main"
+oacp-proxy = "examples.mcp_proxy:main"
+
+[tool.setuptools.packages.find]
+include = ["examples*"]

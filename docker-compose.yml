@@ -1,0 +1,16 @@
+services:
+  control-plane:
+    build: .
+    command: ["oacp-control-plane"]
+    ports:
+      - "8080:8080"
+
+  mcp-proxy:
+    build: .
+    command: ["oacp-proxy"]
+    environment:
+      - CONTROL_PLANE_URL=http://control-plane:8080/v0.1/authorize
+    ports:
+      - "8081:8081"
+    depends_on:
+      - control-plane

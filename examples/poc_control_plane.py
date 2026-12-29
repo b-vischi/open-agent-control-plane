@@ -703,7 +703,7 @@ class OACPHandler(BaseHTTPRequestHandler):
         print(f"[OACP] {self.address_string()} - {fmt % args}")
 
 
-if __name__ == "__main__":
+def main():
     load_state_from_db()
     server = ThreadingHTTPServer((HOST, PORT), OACPHandler)
     print(f"OACP v0.1 POC Control Plane running on http://{HOST}:{PORT}")
@@ -713,3 +713,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\nShutting down.")
         server.server_close()
+
+
+if __name__ == "__main__":
+    main()
