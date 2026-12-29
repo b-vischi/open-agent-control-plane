@@ -31,6 +31,8 @@ Modern AI agents are increasingly given access to operating systems, local files
   * [Authorization & Escalation Sequence (v0.1)](diagrams/sequence-authz.md) — Mermaid sequence diagram tracing `ALLOW`, `DENY`, and `SUSPEND_FOR_APPROVAL` flows.
 * `examples/` — Reference implementations and local testing utilities.
   * [POC Control Plane Server](examples/poc_control_plane.py) — Lightweight, zero-dependency Python server implementing both the Data Plane authorization protocol (`spec/04`) and the optional Management API (`spec/05`), backed by SQLite persistence (`examples/oacp_state.db`) for sessions, revocations, and audit logs.
+  * [MCP Proxy Adapter](examples/mcp_proxy.py) — Zero-dependency "tollbooth" proxy on `http://127.0.0.1:8081/mcp` that intercepts JSON-RPC 2.0 MCP calls, checks `/v0.1/authorize`, blocks `DENY` / `SUSPEND_FOR_APPROVAL`, and forwards `ALLOW` requests upstream.
+  * [Mock Upstream MCP Server](examples/mock_mcp_server.py) — Minimal local MCP server on `http://127.0.0.1:8082/mcp` for testing the proxy end-to-end without external APIs or credentials.
 * `ui/` — Optional Reference UI.
   * [Reference Console UI](ui/index.html) — Single-file web console connecting to the Management API (`http://127.0.0.1:8080`) for simulating Data Plane requests, viewing delegation trees (`delegationDepth` nesting), resolving `SUSPEND_FOR_APPROVAL` escalations, validating manifests, filtering audit logs, and triggering session revocation. Not required for headless operation.
 
@@ -53,6 +55,29 @@ Requires Python 3.10+ (stdlib only—no external packages).
    ```bash
    python examples/data_plane_wrapper.py
    ```
+
+### Optional: Test the MCP Proxy Adapter (3-Terminal Demo)
+
+With `examples/poc_control_plane.py` already running on `:8080`, start the mock upstream server and the proxy in two additional terminals:
+
+1. **Start the Mock Upstream MCP Server (`:8082`):**
+   ```bash
+   python examples/mock_mcp_server.py
+   ```
+2. **Start the MCP Proxy ("Tollbooth", `:8081`):**
+   ```bash
+   python examples/mcp_proxy.py
+   ```
+3. **Send a test request through the proxy (`:8081`):**
+   Grab the active `jti-root-001` token from the Control Plane (PowerShell):
+   ```powershell
+   $token = (Invoke-RestMethod -Uri "[http://127.0.0.1:8080/v0.1/mgmt/sessions](http://127.0.0.1:8080/v0.1/mgmt/sessions)").sessions |
+       Where-Object { $_.jti -eq "jti-root-001" } |
+       Select-Object -ExpandProperty token
+   ```
+   - **`ALLOW` (`read_file`):** forwards to `:8082` and returns the mock tool output.
+   - **`DENY` (`delete_database`):** returns HTTP `403` (`-32003`); `:8082` is never called.
+   - **`SUSPEND_FOR_APPROVAL` (`connect_vendor`):** returns HTTP `403` (`-32001`) with an `approvalId` queued in `ui/index.html`; `:8082` is never called until approved.
 
 ### Configuration & Reset
 - **Custom signing key:** Set `OACP_SIGNING_KEY` (hex string or plain UTF-8) in your environment to override the local `examples/.oacp_key` file.
