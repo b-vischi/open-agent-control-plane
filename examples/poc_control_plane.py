@@ -41,6 +41,8 @@ MANIFEST_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) if SCHEMA_
 HOST = "127.0.0.1"
 PORT = 8080
 
+ADMIN_TOKEN = os.environ.get("OACP_ADMIN_TOKEN", "")
+
 KEY_PATH = Path(__file__).parent / ".oacp_key"
 
 
@@ -372,8 +374,29 @@ class OACPHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "Not found"})
 
+    def _is_mgmt_authorized(self) -> bool:
+        """Verify Bearer token for /v0.1/mgmt/* when OACP_ADMIN_TOKEN is configured."""
+        if not ADMIN_TOKEN:
+            return True  # Open when unset so local dev/existing tests stay backwards-compatible
+        auth_header = self.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            return False
+        supplied_token = auth_header[len("Bearer "):].strip()
+        return hmac.compare_digest(supplied_token, ADMIN_TOKEN)
+
     def do_POST(self):
         path = self.path.split("?")[0]
+        if path.startswith("/v0.1/mgmt/") and not self._is_mgmt_authorized():
+            record_audit(
+                "unauthenticated",
+                [],
+                "mgmt:access",
+                path,
+                "DENY",
+                "Missing or invalid OACP_ADMIN_TOKEN.",
+            )
+            self._send_json(401, {"error": "Unauthorized: valid Bearer token required"})
+            return
         try:
             body = self._read_json()
         except json.JSONDecodeError:
