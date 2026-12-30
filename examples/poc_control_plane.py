@@ -45,6 +45,10 @@ ADMIN_TOKEN = os.environ.get("OACP_ADMIN_TOKEN", "")
 
 KEY_PATH = Path(__file__).parent / ".oacp_key"
 
+MAX_BODY_BYTES = int(os.environ.get("OACP_MAX_BODY_BYTES", str(64 * 1024)))  # 64 KB default
+
+PDP_AUDIT_LOG_PATH = os.environ.get("OACP_PDP_AUDIT_LOG", "")
+
 
 def load_or_create_signing_key() -> bytes:
     """Load HMAC signing key from OACP_SIGNING_KEY env var, local key file, or generate once."""
@@ -193,7 +197,27 @@ def resource_matches(pattern: str, target: str) -> bool:
         return target.startswith(pattern[:-3])
     return pattern == target
 
-def record_audit(actor: str, chain: list, action: str, resource: str, decision: str, reason: str) -> str:
+def _emit_pdp_audit_jsonl(entry: dict) -> None:
+    if not PDP_AUDIT_LOG_PATH:
+        return
+    line = json.dumps(entry, separators=(",", ":")) + "\n"
+    if PDP_AUDIT_LOG_PATH == "-":
+        import sys
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    else:
+        with open(PDP_AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
+
+def record_audit(
+    actor: str,
+    chain: list,
+    action: str,
+    resource: str,
+    decision: str,
+    reason: str,
+    request_id: str | None = None,
+) -> str:
     audit_id = f"aud-{uuid.uuid4().hex[:6]}"
     entry = {
         "auditId": audit_id,
@@ -205,8 +229,11 @@ def record_audit(actor: str, chain: list, action: str, resource: str, decision: 
         "decision": decision,
         "reason": reason,
     }
+    if request_id:
+        entry["requestId"] = request_id
     AUDIT_LOG.insert(0, entry)
     db_append_audit(entry)
+    _emit_pdp_audit_jsonl(entry)
     return audit_id
 
 def _b64url_encode(data: bytes) -> str:
@@ -348,9 +375,19 @@ class OACPHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length", 0))
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_length)
+        except ValueError:
+            raise ValueError("Invalid Content-Length header")
+
+        if length < 0:
+            raise ValueError("Negative Content-Length header")
+        if length > MAX_BODY_BYTES:
+            raise OverflowError(f"Request body exceeds {MAX_BODY_BYTES} bytes")
         if length == 0:
             return {}
+
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def do_OPTIONS(self):
@@ -411,8 +448,11 @@ class OACPHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json()
-        except json.JSONDecodeError:
-            self._send_json(400, {"error": "Invalid JSON body"})
+        except OverflowError as exc:
+            self._send_json(413, {"error": str(exc)})
+            return
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid JSON body or Content-Length"})
             return
 
         # ------------------------------------------------------------------

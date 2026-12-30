@@ -66,12 +66,38 @@ class TestOACPCoreInvariants(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{port}"
 
-    def _post_json(self, base_url: str, path: str, payload: dict) -> tuple[int, dict]:
+    def _post_json(
+        self,
+        base_url: str,
+        path: str,
+        payload: dict,
+        headers: dict | None = None,
+    ) -> tuple[int, dict]:
+        req_headers = {"Content-Type": "application/json"}
+        if headers:
+            req_headers.update(headers)
         req = urllib.request.Request(
             f"{base_url}{path}",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=req_headers,
             method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def _get_json(
+        self,
+        base_url: str,
+        path: str,
+        headers: dict | None = None,
+    ) -> tuple[int, dict]:
+        req = urllib.request.Request(
+            f"{base_url}{path}",
+            headers=headers or {},
+            method="GET",
         )
         try:
             with urllib.request.urlopen(req) as resp:
@@ -229,6 +255,73 @@ class TestOACPCoreInvariants(unittest.TestCase):
         self.assertEqual(oacp.SESSIONS[new_jti]["status"], "REVOKED")
         self.assertIn(new_jti, oacp.REVOKED_JTIS)
         self.assertGreater(len(oacp.AUDIT_LOG), 0)
+
+    def test_mgmt_admin_token_auth_get_and_post(self):
+        base_url = self._start_server()
+        orig_token = oacp.ADMIN_TOKEN
+        oacp.ADMIN_TOKEN = "super-secret-admin-token"
+        try:
+            # Missing token -> 401 on GET and POST
+            code, _ = self._get_json(base_url, "/v0.1/mgmt/sessions")
+            self.assertEqual(code, 401)
+            code, _ = self._post_json(base_url, "/v0.1/mgmt/sessions/mint", {})
+            self.assertEqual(code, 401)
+
+            # Wrong token -> 401 on GET and POST
+            bad_headers = {"Authorization": "Bearer wrong-token"}
+            code, _ = self._get_json(base_url, "/v0.1/mgmt/sessions", headers=bad_headers)
+            self.assertEqual(code, 401)
+            code, _ = self._post_json(
+                base_url, "/v0.1/mgmt/sessions/mint", {}, headers=bad_headers
+            )
+            self.assertEqual(code, 401)
+
+            # Valid token -> 200 on GET and POST
+            good_headers = {"Authorization": "Bearer super-secret-admin-token"}
+            code, _ = self._get_json(base_url, "/v0.1/mgmt/sessions", headers=good_headers)
+            self.assertEqual(code, 200)
+            code, minted = self._post_json(
+                base_url, "/v0.1/mgmt/sessions/mint", {}, headers=good_headers
+            )
+            self.assertEqual(code, 200)
+            self.assertIn("jti", minted)
+        finally:
+            oacp.ADMIN_TOKEN = orig_token
+
+    def test_request_body_size_limit_returns_413(self):
+        base_url = self._start_server()
+        orig_limit = oacp.MAX_BODY_BYTES
+        oacp.MAX_BODY_BYTES = 128
+        try:
+            oversized = {"padding": "x" * 256}
+            code, body = self._post_json(base_url, "/v0.1/authorize", oversized)
+            self.assertEqual(code, 413)
+            self.assertIn("exceeds", body["error"])
+        finally:
+            oacp.MAX_BODY_BYTES = orig_limit
+
+    def test_pdp_audit_jsonl_file_output(self):
+        audit_file = Path(self.tmpdir.name) / "pdp_audit.jsonl"
+        orig_path = oacp.PDP_AUDIT_LOG_PATH
+        oacp.PDP_AUDIT_LOG_PATH = str(audit_file)
+        try:
+            audit_id = oacp.record_audit(
+                "oacp://local/agent/test",
+                ["jti-root-001"],
+                "fs:read",
+                "fs:///workspace/project-a/config.yaml",
+                "ALLOW",
+                "Unit test audit entry.",
+                request_id="req-12345",
+            )
+            lines = audit_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            entry = json.loads(lines[0])
+            self.assertEqual(entry["auditId"], audit_id)
+            self.assertEqual(entry["decision"], "ALLOW")
+            self.assertEqual(entry["requestId"], "req-12345")
+        finally:
+            oacp.PDP_AUDIT_LOG_PATH = orig_path
 
 
 if __name__ == "__main__":
