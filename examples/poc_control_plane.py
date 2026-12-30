@@ -359,6 +359,18 @@ class OACPHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
 
+        if path.startswith("/v0.1/mgmt/") and not self._is_mgmt_authorized():
+            record_audit(
+                "unauthenticated",
+                [],
+                "mgmt:read",
+                path,
+                "DENY",
+                "Missing or invalid OACP_ADMIN_TOKEN.",
+            )
+            self._send_json(401, {"error": "Unauthorized: valid Bearer token required"})
+            return
+
         if path == "/v0.1/mgmt/approvals":
             pending = [a for a in APPROVALS.values() if a["status"] == "PENDING"]
             self._send_json(200, {"approvals": pending})
