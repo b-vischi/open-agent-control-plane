@@ -56,6 +56,34 @@ Requires Python 3.10+ (stdlib only—no external packages).
    python examples/data_plane_wrapper.py
    ```
 
+## Running Locally & Configuration
+
+### Editable Install
+Install the package locally so the CLI entrypoints (`oacp-control-plane` and `oacp-proxy`) are available:
+
+```powershell
+pip install -e .
+```
+
+### Docker Compose
+To build and run both services together:
+
+```powershell
+docker compose up --build
+```
+
+The Compose setup wires `mcp-proxy` (`:8081`) to `control-plane` (`:8080`) over the internal Docker network using service names (`http://control-plane:8080/v0.1/authorize`).
+
+### Environment Variables (`mcp-proxy`)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `CONTROL_PLANE_URL` | `http://127.0.0.1:8080/v0.1/authorize` | Authorization endpoint for the OACP Control Plane (PDP). |
+| `UPSTREAM_MCP_URL` | `http://127.0.0.1:8082/mcp` | Target upstream MCP server URL for approved requests. |
+| `OACP_AUDIT_LOG` | `audit.jsonl` | Path for structured JSONL audit logs. Set to `-` to stream logs to `stdout` (recommended for containers). |
+| `UPSTREAM_AUTH_HEADER` | `Authorization` | Header name used when injecting upstream credentials. |
+| `UPSTREAM_API_KEY` | *(empty)* | Secret injected into `UPSTREAM_AUTH_HEADER` only after Control Plane approval. Automatically prefixes `Bearer ` when using `Authorization` unless already present. |
+
 ### Optional: Test the MCP Proxy Adapter (3-Terminal Demo)
 
 With `examples/poc_control_plane.py` already running on `:8080`, start the mock upstream server and the proxy in two additional terminals:
