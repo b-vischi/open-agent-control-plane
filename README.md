@@ -111,5 +111,24 @@ With `examples/poc_control_plane.py` already running on `:8080`, start the mock 
 - **Custom signing key:** Set `OACP_SIGNING_KEY` (hex string or plain UTF-8) in your environment to override the local `examples/.oacp_key` file.
 - **Reset local state:** Stop the server and delete `examples/oacp_state.db` (and optionally `examples/.oacp_key`) to start from a clean slate.
 
+### Control Plane (PDP) Hardening & Configuration
+
+The Proof-of-Concept Control Plane (`examples/poc_control_plane.py`) remains strictly Python stdlib-only and supports the following optional environment variables:
+
+| Environment Variable | Default | Description |
+| :--- | :--- | :--- |
+| `OACP_ADMIN_TOKEN` | *(unset / open)* | When set, all `GET` and `POST` requests to `/v0.1/mgmt/*` require an `Authorization: Bearer <token>` header validated in constant time (`hmac.compare_digest`). Unauthenticated requests return `401 Unauthorized`. |
+| `OACP_MAX_BODY_BYTES` | `65536` (64 KB) | Maximum allowed `Content-Length` for incoming JSON request bodies. Oversized payloads return `413 Payload Too Large` before parsing; negative or non-integer values return `400 Bad Request`. |
+| `OACP_PDP_AUDIT_LOG` | *(unset / disabled)* | Path for structured JSONL audit log output (e.g., `pdp_audit.jsonl`). Set to `-` to stream JSONL entries directly to `stdout` for container log collectors. Complements the in-memory and SQLite audit stores. |
+
+#### Example: Running with Hardening Enabled (PowerShell)
+
+```powershell
+$env:OACP_ADMIN_TOKEN = "replace-with-a-strong-random-token"
+$env:OACP_MAX_BODY_BYTES = "65536"
+$env:OACP_PDP_AUDIT_LOG = "pdp_audit.jsonl"
+
+python examples/poc_control_plane.py
+
 ## License
 Licensed under the [Apache License 2.0](LICENSE).
