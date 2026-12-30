@@ -459,7 +459,11 @@ class OACPHandler(BaseHTTPRequestHandler):
         # 1. Data Plane Authorization Check (spec/04)
         # ------------------------------------------------------------------
         if path == "/v0.1/authorize":
-            req_id = body.get("requestId", f"req-{uuid.uuid4().hex[:8]}")
+            req_id = (
+                body.get("requestId")
+                or self.headers.get("X-Request-ID")
+                or f"req-{uuid.uuid4().hex[:8]}"
+            )
             actor = body.get("actor", {})
             workload_uri = actor.get("workloadUri", body.get("workloadUri", "oacp://unknown"))
             action = body.get("action", "unknown")
@@ -469,7 +473,9 @@ class OACPHandler(BaseHTTPRequestHandler):
             if raw_token:
                 claims, err = verify_signed_token(raw_token)
                 if err:
-                    aud = record_audit(workload_uri, [], action, resource, "DENY", err)
+                    aud = record_audit(
+                        workload_uri, [], action, resource, "DENY", err, request_id=req_id
+                    )
                     self._send_json(
                         200,
                         {"requestId": req_id, "decision": "DENY", "reason": err, "auditId": aud},
@@ -479,7 +485,9 @@ class OACPHandler(BaseHTTPRequestHandler):
                 chain = claims.get("prf", []) + [jti]
             else:
                 reason = "Missing signed token; fail-closed defaultAction is DENY."
-                aud = record_audit(workload_uri, [], action, resource, "DENY", reason)
+                aud = record_audit(
+                    workload_uri, [], action, resource, "DENY", reason, request_id=req_id
+                )
                 self._send_json(
                     200,
                     {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
@@ -489,7 +497,7 @@ class OACPHandler(BaseHTTPRequestHandler):
             # Check active revocation list first (fail-closed)
             if jti in REVOKED_JTIS or any(parent in REVOKED_JTIS for parent in chain):
                 reason = "Token or parent token has been revoked."
-                aud = record_audit(workload_uri, chain, action, resource, "DENY", reason)
+                aud = record_audit(workload_uri, chain, action, resource, "DENY", reason, request_id=req_id)
                 self._send_json(
                     200,
                     {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
@@ -499,7 +507,7 @@ class OACPHandler(BaseHTTPRequestHandler):
             session = SESSIONS.get(jti)
             if not session:
                 reason = "Unknown session token; defaultAction is DENY."
-                aud = record_audit(workload_uri, chain, action, resource, "DENY", reason)
+                aud = record_audit(workload_uri, chain, action, resource, "DENY", reason, request_id=req_id)
                 self._send_json(
                     200,
                     {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
@@ -509,7 +517,7 @@ class OACPHandler(BaseHTTPRequestHandler):
             # Check if Principal already granted session-scoped approval
             if (jti, action, resource) in SESSION_APPROVALS:
                 reason = "Allowed by prior session-scoped Principal approval."
-                aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason)
+                aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason, request_id=req_id)
                 self._send_json(
                     200,
                     {"requestId": req_id, "decision": "ALLOW", "reason": reason, "auditId": aud},
@@ -541,6 +549,7 @@ class OACPHandler(BaseHTTPRequestHandler):
                             resource,
                             "SUSPEND_FOR_APPROVAL",
                             f"Escalated as {approval_id}.",
+                            request_id=req_id,
                         )
                         self._send_json(
                             200,
@@ -560,7 +569,7 @@ class OACPHandler(BaseHTTPRequestHandler):
                         return
 
                     reason = f"Matched capability '{cap['id']}'."
-                    aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason)
+                    aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason, request_id=req_id)
                     self._send_json(
                         200,
                         {
@@ -575,7 +584,7 @@ class OACPHandler(BaseHTTPRequestHandler):
 
             # Default fail-closed DENY
             reason = "No matching capability; defaultAction is DENY."
-            aud = record_audit(workload_uri, chain, action, resource, "DENY", reason)
+            aud = record_audit(workload_uri, chain, action, resource, "DENY", reason, request_id=req_id)
             self._send_json(
                 200,
                 {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},

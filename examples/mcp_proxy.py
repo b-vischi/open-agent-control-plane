@@ -100,8 +100,9 @@ def map_mcp_to_oacp(rpc: dict) -> tuple[str, str]:
 
 def authorize_with_control_plane(action: str, resource: str, token: str | None) -> dict:
     """Ask the OACP Control Plane for a decision. Fails closed (DENY) on any error."""
+    request_id = f"req-mcp-{uuid.uuid4().hex[:8]}"
     payload = {
-        "requestId": f"req-mcp-{uuid.uuid4().hex[:8]}",
+        "requestId": request_id,
         "action": action,
         "resource": resource,
         "context": {"token": token} if token else {},
@@ -109,15 +110,21 @@ def authorize_with_control_plane(action: str, resource: str, token: str | None) 
     req = urllib.request.Request(
         CONTROL_PLANE_URL,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Request-ID": request_id,
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            result = json.loads(resp.read().decode("utf-8"))
+            result.setdefault("requestId", request_id)
+            return result
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         # Fail-closed: if the Control Plane is unreachable, DENY the action.
         return {
+            "requestId": request_id,
             "decision": "DENY",
             "reason": f"Control Plane unreachable (fail-closed): {exc}",
         }
