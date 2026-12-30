@@ -10,13 +10,16 @@ Covers the four core tollbooth invariants:
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import MagicMock, patch
 
 # Ensure repo root is on sys.path so `examples.mcp_proxy` can be imported cleanly.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -183,6 +186,111 @@ class TestMCPProxy(unittest.TestCase):
         self.assertEqual(body["error"]["code"], -32003)
         self.assertIn("fail-closed", body["error"]["message"])
         self.assertEqual(_MockUpstreamHandler.hits, 0)
+
+class TestAuditLogging(unittest.TestCase):
+    def test_write_audit_event_to_file(self):
+        with tempfile.NamedTemporaryFile(mode="r+", delete=False, suffix=".jsonl") as tmp:
+            tmp_path = tmp.name
+
+        try:
+            with patch.object(mcp_proxy, "AUDIT_LOG_PATH", tmp_path):
+                mcp_proxy.write_audit_event(
+                    request_id=42,
+                    action="tools/call",
+                    resource="db/read",
+                    decision="ALLOW",
+                    reason="Policy matched",
+                    latency_ms=12.3456,
+                )
+
+            with open(tmp_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+
+            self.assertEqual(len(lines), 1)
+            record = json.loads(lines[0])
+            self.assertEqual(record["request_id"], 42)
+            self.assertEqual(record["action"], "tools/call")
+            self.assertEqual(record["resource"], "db/read")
+            self.assertEqual(record["decision"], "ALLOW")
+            self.assertEqual(record["reason"], "Policy matched")
+            self.assertEqual(record["latency_ms"], 12.35)
+            self.assertIn("timestamp", record)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    def test_write_audit_event_to_stdout(self):
+        buf = io.StringIO()
+        with patch.object(mcp_proxy, "AUDIT_LOG_PATH", "-"), patch("sys.stdout", buf):
+            mcp_proxy.write_audit_event(
+                request_id=99,
+                action="tools/call",
+                resource="admin/delete",
+                decision="DENY",
+                reason="Forbidden",
+            )
+
+        record = json.loads(buf.getvalue())
+        self.assertEqual(record["request_id"], 99)
+        self.assertEqual(record["decision"], "DENY")
+        self.assertNotIn("latency_ms", record)
+
+
+class TestUpstreamCredentialInjection(unittest.TestCase):
+    def _mock_urlopen_response(self, payload: dict, status: int = 200):
+        mock_resp = MagicMock()
+        mock_resp.status = status
+        mock_resp.read.return_value = json.dumps(payload).encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        return mock_resp
+
+    @patch("examples.mcp_proxy.urllib.request.urlopen")
+    def test_no_api_key_omits_auth_header(self, mock_urlopen):
+        mock_urlopen.return_value = self._mock_urlopen_response({"ok": True})
+        with patch.object(mcp_proxy, "UPSTREAM_API_KEY", ""), patch.object(
+            mcp_proxy, "UPSTREAM_AUTH_HEADER", "Authorization"
+        ):
+            status, data = mcp_proxy.forward_to_upstream(b'{"jsonrpc":"2.0"}')
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {"ok": True})
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_header("Content-type"), "application/json")
+        self.assertIsNone(req.get_header("Authorization"))
+
+    @patch("examples.mcp_proxy.urllib.request.urlopen")
+    def test_authorization_header_adds_bearer_prefix(self, mock_urlopen):
+        mock_urlopen.return_value = self._mock_urlopen_response({"ok": True})
+        with patch.object(mcp_proxy, "UPSTREAM_API_KEY", "secret-123"), patch.object(
+            mcp_proxy, "UPSTREAM_AUTH_HEADER", "Authorization"
+        ):
+            mcp_proxy.forward_to_upstream(b'{"jsonrpc":"2.0"}')
+
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer secret-123")
+
+    @patch("examples.mcp_proxy.urllib.request.urlopen")
+    def test_authorization_header_does_not_double_bearer(self, mock_urlopen):
+        mock_urlopen.return_value = self._mock_urlopen_response({"ok": True})
+        with patch.object(
+            mcp_proxy, "UPSTREAM_API_KEY", "Bearer already-prefixed"
+        ), patch.object(mcp_proxy, "UPSTREAM_AUTH_HEADER", "Authorization"):
+            mcp_proxy.forward_to_upstream(b'{"jsonrpc":"2.0"}')
+
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer already-prefixed")
+
+    @patch("examples.mcp_proxy.urllib.request.urlopen")
+    def test_custom_api_key_header(self, mock_urlopen):
+        mock_urlopen.return_value = self._mock_urlopen_response({"ok": True})
+        with patch.object(mcp_proxy, "UPSTREAM_API_KEY", "raw-key-xyz"), patch.object(
+            mcp_proxy, "UPSTREAM_AUTH_HEADER", "X-API-Key"
+        ):
+            mcp_proxy.forward_to_upstream(b'{"jsonrpc":"2.0"}')
+
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_header("X-api-key"), "raw-key-xyz")
+        self.assertIsNone(req.get_header("Authorization"))
 
 
 if __name__ == "__main__":
