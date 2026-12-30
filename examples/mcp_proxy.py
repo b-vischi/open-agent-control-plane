@@ -35,6 +35,9 @@ POLICY_MAP_PATH = os.environ.get(
 
 AUDIT_LOG_PATH = os.environ.get("OACP_AUDIT_LOG", "audit.jsonl")
 
+UPSTREAM_AUTH_HEADER = os.environ.get("UPSTREAM_AUTH_HEADER", "Authorization")
+UPSTREAM_API_KEY = os.environ.get("UPSTREAM_API_KEY", "")
+
 def write_audit_event(
     request_id,
     action: str,
@@ -122,10 +125,17 @@ def authorize_with_control_plane(action: str, resource: str, token: str | None) 
 
 def forward_to_upstream(rpc_body: bytes) -> tuple[int, dict]:
     """Forward an approved JSON-RPC request to the upstream MCP server."""
+    headers = {"Content-Type": "application/json"}
+    if UPSTREAM_API_KEY:
+        if UPSTREAM_AUTH_HEADER.lower() == "authorization" and not UPSTREAM_API_KEY.lower().startswith("bearer "):
+            headers[UPSTREAM_AUTH_HEADER] = f"Bearer {UPSTREAM_API_KEY}"
+        else:
+            headers[UPSTREAM_AUTH_HEADER] = UPSTREAM_API_KEY
+
     req = urllib.request.Request(
         UPSTREAM_MCP_URL,
         data=rpc_body,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
