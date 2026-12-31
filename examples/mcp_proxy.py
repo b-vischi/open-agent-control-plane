@@ -10,6 +10,7 @@ Sits between an MCP client/agent and an upstream MCP server:
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 import json
 import urllib.error
 import urllib.request
@@ -18,7 +19,7 @@ import os
 import datetime
 import time
 
-PROXY_HOST = "127.0.0.1"
+PROXY_HOST = os.environ.get("OACP_HOST", "127.0.0.1")
 PROXY_PORT = 8081
 
 CONTROL_PLANE_URL = os.environ.get(
@@ -65,8 +66,17 @@ def write_audit_event(
             f.write(line)
 
 
-def load_policy_map(path: str = POLICY_MAP_PATH) -> dict:
+def load_policy_map(path: str | None = None) -> dict:
     """Load MCP-to-OACP tool mappings from a JSON manifest file."""
+    if path is None:
+        env_path = os.environ.get("OACP_POLICY_MAP_PATH")
+        if env_path:
+            path = env_path
+        else:
+            candidate = Path(POLICY_MAP_PATH)
+            if not candidate.exists():
+                candidate = Path("/app/examples/mcp_policy_map.json")
+            path = str(candidate)
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data.get("tools", {})

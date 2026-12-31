@@ -38,12 +38,15 @@ except ImportError:
 
 MANIFEST_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) if SCHEMA_PATH.exists() else None
 
-HOST = "127.0.0.1"
+HOST = os.environ.get("OACP_HOST", "127.0.0.1")
 PORT = 8080
 
 ADMIN_TOKEN = os.environ.get("OACP_ADMIN_TOKEN", "")
 
-KEY_PATH = Path(__file__).parent / ".oacp_key"
+DATA_DIR = Path(os.environ.get("OACP_DATA_DIR", Path(__file__).resolve().parent))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "oacp_state.db"
+KEY_PATH = DATA_DIR / ".oacp_key"
 
 MAX_BODY_BYTES = int(os.environ.get("OACP_MAX_BODY_BYTES", str(64 * 1024)))  # 64 KB default
 
@@ -74,8 +77,6 @@ SIGNING_KEY = load_or_create_signing_key()
 # ---------------------------------------------------------------------------
 REVOKED_JTIS = set()
 SESSION_APPROVALS = set()  # (jti, action, resource)
-
-DB_PATH = Path(__file__).parent / "oacp_state.db"
 
 
 def init_db() -> None:

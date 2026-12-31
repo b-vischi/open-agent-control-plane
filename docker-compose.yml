@@ -2,15 +2,56 @@ services:
   control-plane:
     build: .
     command: ["oacp-control-plane"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - OACP_HOST=0.0.0.0
+      - OACP_DATA_DIR=/data
+      - OACP_PDP_AUDIT_LOG=-
+      - OACP_MAX_BODY_BYTES=65536
+      - OACP_ADMIN_TOKEN=${OACP_ADMIN_TOKEN:-}
+      - OACP_SIGNING_KEY=${OACP_SIGNING_KEY:-}
+    volumes:
+      - oacp_state:/data
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
 
   mcp-proxy:
     build: .
     command: ["oacp-proxy"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
+      - OACP_HOST=0.0.0.0
       - CONTROL_PLANE_URL=http://control-plane:8080/v0.1/authorize
+      - UPSTREAM_MCP_URL=${UPSTREAM_MCP_URL:-http://host.docker.internal:8082/mcp}
+      - OACP_AUDIT_LOG=-
+      - UPSTREAM_AUTH_HEADER=${UPSTREAM_AUTH_HEADER:-Authorization}
+      - UPSTREAM_API_KEY=${UPSTREAM_API_KEY:-}
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     depends_on:
-      - control-plane
+      control-plane:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  oacp_state:
