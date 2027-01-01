@@ -323,6 +323,70 @@ class TestOACPCoreInvariants(unittest.TestCase):
         finally:
             oacp.PDP_AUDIT_LOG_PATH = orig_path
 
+    def test_audit_sink_hook_and_error_isolation(self):
+        received = []
+
+        def failing_sink(_entry):
+            raise RuntimeError("boom")
+
+        def good_sink(entry):
+            received.append(entry)
+
+        orig_sinks = list(oacp.AUDIT_SINKS)
+        try:
+            oacp.register_audit_sink(failing_sink)
+            oacp.register_audit_sink(good_sink)
+
+            oacp.record_audit(
+                "oacp://local/agent/test",
+                ["jti-root-001"],
+                "fs:read",
+                "fs:///workspace/project-a/hook-test.txt",
+                "ALLOW",
+                "Testing audit sink hook.",
+                request_id="req-hook-001",
+            )
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0]["requestId"], "req-hook-001")
+            self.assertEqual(received[0]["decision"], "ALLOW")
+        finally:
+            oacp.AUDIT_SINKS[:] = orig_sinks
+
+    def test_approval_notifier_hook_and_error_isolation(self):
+        base_url = self._start_server()
+        notified = []
+
+        def failing_notifier(_approval):
+            raise RuntimeError("webhook down")
+
+        def good_notifier(approval):
+            notified.append(approval)
+
+        orig_notifiers = list(oacp.APPROVAL_NOTIFIERS)
+        try:
+            oacp.register_approval_notifier(failing_notifier)
+            oacp.register_approval_notifier(good_notifier)
+
+            token = oacp.SESSIONS["jti-root-001"]["token"]
+            code, body = self._post_json(
+                base_url,
+                "/v0.1/authorize",
+                {
+                    "requestId": "req-hook-apr-001",
+                    "actor": {"workloadUri": "oacp://local/agent/data-sync-agent/inst-101"},
+                    "action": "net:connect",
+                    "resource": "net://api.example-vendor.com:443",
+                    "context": {"token": token},
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(body["decision"], "SUSPEND_FOR_APPROVAL")
+            self.assertEqual(len(notified), 1)
+            self.assertEqual(notified[0]["requestId"], "req-hook-apr-001")
+            self.assertEqual(notified[0]["status"], "PENDING")
+        finally:
+            oacp.APPROVAL_NOTIFIERS[:] = orig_notifiers
+
 
 if __name__ == "__main__":
     unittest.main()

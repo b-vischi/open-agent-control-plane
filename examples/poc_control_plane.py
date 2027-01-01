@@ -25,6 +25,7 @@ import sqlite3
 import os
 
 from pathlib import Path
+from typing import Callable
 import base64
 import hashlib
 import hmac
@@ -210,6 +211,47 @@ def _emit_pdp_audit_jsonl(entry: dict) -> None:
         with open(PDP_AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(line)
 
+# ---------------------------------------------------------------------------
+# Extension Hooks (Zero-Dependency Plugin Points)
+# ---------------------------------------------------------------------------
+AuditSink = Callable[[dict], None]
+ApprovalNotifier = Callable[[dict], None]
+
+AUDIT_SINKS: list[AuditSink] = [_emit_pdp_audit_jsonl]
+APPROVAL_NOTIFIERS: list[ApprovalNotifier] = []
+
+
+def register_audit_sink(sink: AuditSink) -> None:
+    """Register a custom audit sink callable receiving each audit entry dict."""
+    if sink not in AUDIT_SINKS:
+        AUDIT_SINKS.append(sink)
+
+
+def register_approval_notifier(notifier: ApprovalNotifier) -> None:
+    """Register a custom notifier callable fired on new PENDING approvals."""
+    if notifier not in APPROVAL_NOTIFIERS:
+        APPROVAL_NOTIFIERS.append(notifier)
+
+
+def _dispatch_audit_sinks(entry: dict) -> None:
+    for sink in AUDIT_SINKS:
+        try:
+            sink(entry)
+        except Exception as exc:
+            print(f"[OACP] Audit sink error ({getattr(sink, '__name__', sink)}): {exc}", flush=True)
+
+
+def _dispatch_approval_notifiers(approval: dict) -> None:
+    for notifier in APPROVAL_NOTIFIERS:
+        try:
+            notifier(approval)
+        except Exception as exc:
+            print(
+                f"[OACP] Approval notifier error ({getattr(notifier, '__name__', notifier)}): {exc}",
+                flush=True,
+            )
+
+
 def record_audit(
     actor: str,
     chain: list,
@@ -234,7 +276,7 @@ def record_audit(
         entry["requestId"] = request_id
     AUDIT_LOG.insert(0, entry)
     db_append_audit(entry)
-    _emit_pdp_audit_jsonl(entry)
+    _dispatch_audit_sinks(entry)
     return audit_id
 
 def _b64url_encode(data: bytes) -> str:
@@ -543,6 +585,7 @@ class OACPHandler(BaseHTTPRequestHandler):
                             "timeoutAction": "DENY",
                             "status": "PENDING",
                         }
+                        _dispatch_approval_notifiers(APPROVALS[approval_id])
                         aud = record_audit(
                             workload_uri,
                             chain,
