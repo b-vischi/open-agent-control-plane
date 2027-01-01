@@ -47,7 +47,10 @@ def mgmt_headers() -> dict:
         return {"Authorization": f"Bearer {ADMIN_TOKEN}"}
     return {}
 
-
+@unittest.skipUnless(
+    os.environ.get("OACP_RUN_CONFORMANCE") == "1",
+    "Skipping live conformance suite (set OACP_RUN_CONFORMANCE=1 with stack running).",
+)
 class TestOACPConformance(unittest.TestCase):
     def _mint_session(self) -> dict:
         status, body = http_json(
