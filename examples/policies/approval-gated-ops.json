@@ -1,0 +1,33 @@
+{
+  "apiVersion": "oacp.dev/v0.1",
+  "kind": "CapabilityManifest",
+  "metadata": {
+    "name": "approval-gated-ops",
+    "description": "Allows workspace reads while suspending write operations and outbound API calls for human approval."
+  },
+  "identity": {
+    "subject": "ops-agent",
+    "role": "approval-gated-ops"
+  },
+  "defaultAction": "DENY",
+  "capabilities": [
+    {
+      "id": "workspace-read",
+      "resource": "fs:///workspace/project-a/**",
+      "actions": ["fs:read"],
+      "onViolation": "DENY"
+    },
+    {
+      "id": "workspace-write-approval",
+      "resource": "fs:///workspace/project-a/**",
+      "actions": ["fs:write"],
+      "onViolation": "SUSPEND_FOR_APPROVAL"
+    },
+    {
+      "id": "external-api-approval",
+      "resource": "https://api.example.internal/v1/**",
+      "actions": ["http:post"],
+      "onViolation": "SUSPEND_FOR_APPROVAL"
+    }
+  ]
+}

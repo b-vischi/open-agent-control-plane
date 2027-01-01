@@ -1,0 +1,21 @@
+{
+  "apiVersion": "oacp.dev/v0.1",
+  "kind": "CapabilityManifest",
+  "metadata": {
+    "name": "delegated-child-docs",
+    "description": "Attenuated child policy restricted to read-only access under the project docs directory."
+  },
+  "identity": {
+    "subject": "docs-child-agent",
+    "role": "delegated-child-docs"
+  },
+  "defaultAction": "DENY",
+  "capabilities": [
+    {
+      "id": "docs-read",
+      "resource": "fs:///workspace/project-a/docs/**",
+      "actions": ["fs:read"],
+      "onViolation": "DENY"
+    }
+  ]
+}

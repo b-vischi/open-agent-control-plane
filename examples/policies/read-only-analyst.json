@@ -1,0 +1,21 @@
+{
+  "apiVersion": "oacp.dev/v0.1",
+  "kind": "CapabilityManifest",
+  "metadata": {
+    "name": "read-only-analyst",
+    "description": "Least-privilege policy for an agent that can read workspace files and documentation without write or network access."
+  },
+  "identity": {
+    "subject": "analyst-agent",
+    "role": "read-only-analyst"
+  },
+  "defaultAction": "DENY",
+  "capabilities": [
+    {
+      "id": "workspace-read",
+      "resource": "fs:///workspace/project-a/**",
+      "actions": ["fs:read"],
+      "onViolation": "DENY"
+    }
+  ]
+}
