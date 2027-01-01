@@ -7,6 +7,7 @@ RUN groupadd --gid 10001 oacp \
     && useradd --uid 10001 --gid oacp --shell /usr/sbin/nologin --create-home oacp
 
 WORKDIR /app
+COPY schemas/ ./schemas/
 
 COPY pyproject.toml README.md ./
 COPY examples/ ./examples/
