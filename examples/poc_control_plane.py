@@ -23,7 +23,6 @@ import re
 import uuid
 import sqlite3
 import os
-
 from pathlib import Path
 from typing import Callable
 import base64
@@ -31,13 +30,33 @@ import hashlib
 import hmac
 import secrets
 
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "manifest-v0.1.schema.json"
+SCHEMA_CANDIDATES = (
+    Path("/app/schemas/manifest-v0.1.schema.json"),
+    Path(__file__).resolve().parent.parent / "schemas" / "manifest-v0.1.schema.json",
+    Path(__file__).resolve().parent / "schemas" / "manifest-v0.1.schema.json",
+    Path("schemas/manifest-v0.1.schema.json"),
+)
+SCHEMA_PATH = SCHEMA_CANDIDATES[0]
+
 try:
     import jsonschema  # Optional: full JSON Schema Draft 2020-12 validation
 except ImportError:
     jsonschema = None
 
-MANIFEST_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) if SCHEMA_PATH.exists() else None
+
+def _load_manifest_schema() -> dict | None:
+    env_path = os.environ.get("OACP_MANIFEST_SCHEMA")
+    paths = [Path(env_path), *SCHEMA_CANDIDATES] if env_path else list(SCHEMA_CANDIDATES)
+    for candidate in paths:
+        try:
+            if candidate.is_file():
+                return json.loads(candidate.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+    return None
+
+
+MANIFEST_SCHEMA = _load_manifest_schema()
 
 HOST = os.environ.get("OACP_HOST", "127.0.0.1")
 PORT = 8080
@@ -359,6 +378,9 @@ def is_attenuated_subset(requested_caps: list, parent_caps: list) -> tuple[bool,
 
 def validate_manifest_against_schema(manifest: dict) -> list[str]:
     """Validate a manifest against schemas/manifest-v0.1.schema.json."""
+    global MANIFEST_SCHEMA
+    if not MANIFEST_SCHEMA:
+        MANIFEST_SCHEMA = _load_manifest_schema()
     if not MANIFEST_SCHEMA:
         return ["Schema file not found at schemas/manifest-v0.1.schema.json"]
 
