@@ -4,18 +4,18 @@ Starter manifests in this directory demonstrate common capability, approval, and
 
 ## Included Manifests
 
-- **`read-only-analyst.json`** — Scoped read access with default-deny posture for non-matching resources or write actions.
 - **`approval-gated-ops.json`** — Pairs allowed reads/checks with `SUSPEND_FOR_APPROVAL` escalation on higher-risk operations.
 - **`delegated-child-docs.json`** — Illustrates attenuated child-session capabilities (`prf` chain narrowing) that cannot exceed parent scope.
+- **`read-only-analyst.json`** — Scoped read access with default-deny posture for non-matching resources or write actions.
 
 ## Validation
 
 Run against the control plane (`POST /v0.1/mgmt/manifests/validate`):
 
 ```powershell
-python examples\oacpctl.py manifest validate examples\policies\read-only-analyst.json
 python examples\oacpctl.py manifest validate examples\policies\approval-gated-ops.json
 python examples\oacpctl.py manifest validate examples\policies\delegated-child-docs.json
+python examples\oacpctl.py manifest validate examples\policies\read-only-analyst.json
 ```
 
 ## Conventions
