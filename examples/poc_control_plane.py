@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-OACP v0.1 Proof-of-Concept Control Plane (In-Memory Mock Server)
+OACP v0.1 Proof-of-Concept Control Plane (SQLite-Backed Server)
 
 Implements:
-  - Data Plane Protocol (spec/04): POST /v0.1/authorize
-  - Management API (spec/05):
+- Data Plane Protocol (spec/04): POST /v0.1/authorize
+- Management API (spec/05):
       GET  /v0.1/mgmt/approvals
       POST /v0.1/mgmt/approvals/{approvalId}/resolve
       GET  /v0.1/mgmt/sessions
@@ -16,19 +16,20 @@ Run:
   python3 examples/poc_control_plane.py
 """
 
-from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import re
-import uuid
-import sqlite3
-import os
-from pathlib import Path
-from typing import Callable
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
 import secrets
+import sqlite3
+import sys
+from typing import Callable
+import uuid
 
 SCHEMA_CANDIDATES = (
     Path("/app/schemas/manifest-v0.1.schema.json"),
@@ -45,11 +46,13 @@ except ImportError:
 
 
 def _load_manifest_schema() -> dict | None:
+    global SCHEMA_PATH
     env_path = os.environ.get("OACP_MANIFEST_SCHEMA")
     paths = [Path(env_path), *SCHEMA_CANDIDATES] if env_path else list(SCHEMA_CANDIDATES)
     for candidate in paths:
         try:
             if candidate.is_file():
+                SCHEMA_PATH = candidate
                 return json.loads(candidate.read_text(encoding="utf-8"))
         except OSError:
             continue
@@ -223,7 +226,6 @@ def _emit_pdp_audit_jsonl(entry: dict) -> None:
         return
     line = json.dumps(entry, separators=(",", ":")) + "\n"
     if PDP_AUDIT_LOG_PATH == "-":
-        import sys
         sys.stdout.write(line)
         sys.stdout.flush()
     else:
@@ -435,7 +437,7 @@ class OACPHandler(BaseHTTPRequestHandler):
         # Enable CORS so an optional local HTML/JS console can connect
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
         self.wfile.write(body)
 
@@ -458,19 +460,39 @@ class OACPHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._send_json(204, {})
 
-    def do_GET(self):
-        path = self.path.split("?")[0]
-
+    def _require_mgmt_auth(self, action: str, path: str) -> bool:
         if path.startswith("/v0.1/mgmt/") and not self._is_mgmt_authorized():
             record_audit(
                 "unauthenticated",
                 [],
-                "mgmt:read",
+                action,
                 path,
                 "DENY",
                 "Missing or invalid OACP_ADMIN_TOKEN.",
             )
             self._send_json(401, {"error": "Unauthorized: valid Bearer token required"})
+            return False
+        return True
+
+    def _deny_authorize(
+        self,
+        req_id: str,
+        actor: str,
+        chain: list,
+        action: str,
+        resource: str,
+        reason: str,
+    ) -> None:
+        aud = record_audit(actor, chain, action, resource, "DENY", reason, request_id=req_id)
+        self._send_json(
+            200,
+            {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
+        )
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+
+        if not self._require_mgmt_auth("mgmt:read", path):
             return
 
         if path == "/v0.1/mgmt/approvals":
@@ -500,16 +522,7 @@ class OACPHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if path.startswith("/v0.1/mgmt/") and not self._is_mgmt_authorized():
-            record_audit(
-                "unauthenticated",
-                [],
-                "mgmt:access",
-                path,
-                "DENY",
-                "Missing or invalid OACP_ADMIN_TOKEN.",
-            )
-            self._send_json(401, {"error": "Unauthorized: valid Bearer token required"})
+        if not self._require_mgmt_auth("mgmt:access", path):
             return
         try:
             body = self._read_json()
@@ -520,334 +533,323 @@ class OACPHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Invalid JSON body or Content-Length"})
             return
 
-        # ------------------------------------------------------------------
-        # 1. Data Plane Authorization Check (spec/04)
-        # ------------------------------------------------------------------
         if path == "/v0.1/authorize":
-            req_id = (
-                body.get("requestId")
-                or self.headers.get("X-Request-ID")
-                or f"req-{uuid.uuid4().hex[:8]}"
+            self._handle_authorize(body)
+            return
+
+        match = re.match(r"^/v0\.1/mgmt/approvals/([^/]+)/resolve$", path)
+        if match:
+            self._handle_resolve_approval(match.group(1), body)
+            return
+
+        routes: dict[str, Callable[[dict], None]] = {
+            "/v0.1/mgmt/revoke": self._handle_revoke,
+            "/v0.1/mgmt/sessions/mint": self._handle_mint_session,
+            "/v0.1/mgmt/sessions/delegate": self._handle_delegate_session,
+            "/v0.1/mgmt/manifests/validate": self._handle_validate_manifest,
+        }
+        handler = routes.get(path)
+        if handler:
+            handler(body)
+            return
+
+        self._send_json(404, {"error": "Not found"})
+
+    def _handle_authorize(self, body: dict) -> None:
+        req_id = (
+            body.get("requestId")
+            or self.headers.get("X-Request-ID")
+            or f"req-{uuid.uuid4().hex[:8]}"
+        )
+        actor = body.get("actor", {})
+        workload_uri = actor.get("workloadUri", body.get("workloadUri", "oacp://unknown"))
+        action = body.get("action", "unknown")
+        resource = body.get("resource", "unknown")
+        ctx = body.get("context", {})
+        raw_token = ctx.get("token")
+
+        if not raw_token:
+            self._deny_authorize(
+                req_id,
+                workload_uri,
+                [],
+                action,
+                resource,
+                "Missing signed token; fail-closed defaultAction is DENY.",
             )
-            actor = body.get("actor", {})
-            workload_uri = actor.get("workloadUri", body.get("workloadUri", "oacp://unknown"))
-            action = body.get("action", "unknown")
-            resource = body.get("resource", "unknown")
-            ctx = body.get("context", {})
-            raw_token = ctx.get("token")
-            if raw_token:
-                claims, err = verify_signed_token(raw_token)
-                if err:
+            return
+
+        claims, err = verify_signed_token(raw_token)
+        if err:
+            self._deny_authorize(req_id, workload_uri, [], action, resource, err)
+            return
+
+        jti = claims["jti"]
+        chain = claims.get("prf", []) + [jti]
+
+        if jti in REVOKED_JTIS or any(parent in REVOKED_JTIS for parent in chain):
+            self._deny_authorize(
+                req_id,
+                workload_uri,
+                chain,
+                action,
+                resource,
+                "Token or parent token has been revoked.",
+            )
+            return
+
+        session = SESSIONS.get(jti)
+        if not session:
+            self._deny_authorize(
+                req_id,
+                workload_uri,
+                chain,
+                action,
+                resource,
+                "Unknown session token; defaultAction is DENY.",
+            )
+            return
+
+        if (jti, action, resource) in SESSION_APPROVALS:
+            reason = "Allowed by prior session-scoped Principal approval."
+            aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason, request_id=req_id)
+            self._send_json(
+                200,
+                {"requestId": req_id, "decision": "ALLOW", "reason": reason, "auditId": aud},
+            )
+            return
+
+        for cap in session["capabilities"]:
+            if resource_matches(cap["resource"], resource) and action in cap["actions"]:
+                if cap["onViolation"] == "SUSPEND_FOR_APPROVAL":
+                    approval_id = f"apr-{uuid.uuid4().hex[:4]}"
+                    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=300)).isoformat()
+                    APPROVALS[approval_id] = {
+                        "approvalId": approval_id,
+                        "requestId": req_id,
+                        "jti": jti,
+                        "workloadUri": workload_uri,
+                        "action": action,
+                        "resource": resource,
+                        "reason": f"Capability '{cap['id']}' requires human approval.",
+                        "expiresAt": expires_at,
+                        "timeoutAction": "DENY",
+                        "status": "PENDING",
+                    }
+                    _dispatch_approval_notifiers(APPROVALS[approval_id])
                     aud = record_audit(
-                        workload_uri, [], action, resource, "DENY", err, request_id=req_id
+                        workload_uri,
+                        chain,
+                        action,
+                        resource,
+                        "SUSPEND_FOR_APPROVAL",
+                        f"Escalated as {approval_id}.",
+                        request_id=req_id,
                     )
-                    self._send_json(
-                        200,
-                        {"requestId": req_id, "decision": "DENY", "reason": err, "auditId": aud},
-                    )
-                    return
-                jti = claims["jti"]
-                chain = claims.get("prf", []) + [jti]
-            else:
-                reason = "Missing signed token; fail-closed defaultAction is DENY."
-                aud = record_audit(
-                    workload_uri, [], action, resource, "DENY", reason, request_id=req_id
-                )
-                self._send_json(
-                    200,
-                    {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
-                )
-                return
-
-            # Check active revocation list first (fail-closed)
-            if jti in REVOKED_JTIS or any(parent in REVOKED_JTIS for parent in chain):
-                reason = "Token or parent token has been revoked."
-                aud = record_audit(workload_uri, chain, action, resource, "DENY", reason, request_id=req_id)
-                self._send_json(
-                    200,
-                    {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
-                )
-                return
-
-            session = SESSIONS.get(jti)
-            if not session:
-                reason = "Unknown session token; defaultAction is DENY."
-                aud = record_audit(workload_uri, chain, action, resource, "DENY", reason, request_id=req_id)
-                self._send_json(
-                    200,
-                    {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
-                )
-                return
-
-            # Check if Principal already granted session-scoped approval
-            if (jti, action, resource) in SESSION_APPROVALS:
-                reason = "Allowed by prior session-scoped Principal approval."
-                aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason, request_id=req_id)
-                self._send_json(
-                    200,
-                    {"requestId": req_id, "decision": "ALLOW", "reason": reason, "auditId": aud},
-                )
-                return
-
-            # Evaluate capabilities
-            for cap in session["capabilities"]:
-                if resource_matches(cap["resource"], resource) and action in cap["actions"]:
-                    if cap["onViolation"] == "SUSPEND_FOR_APPROVAL":
-                        approval_id = f"apr-{uuid.uuid4().hex[:4]}"
-                        expires_at = (datetime.now(timezone.utc) + timedelta(seconds=300)).isoformat()
-                        APPROVALS[approval_id] = {
-                            "approvalId": approval_id,
-                            "requestId": req_id,
-                            "jti": jti,
-                            "workloadUri": workload_uri,
-                            "action": action,
-                            "resource": resource,
-                            "reason": f"Capability '{cap['id']}' requires human approval.",
-                            "expiresAt": expires_at,
-                            "timeoutAction": "DENY",
-                            "status": "PENDING",
-                        }
-                        _dispatch_approval_notifiers(APPROVALS[approval_id])
-                        aud = record_audit(
-                            workload_uri,
-                            chain,
-                            action,
-                            resource,
-                            "SUSPEND_FOR_APPROVAL",
-                            f"Escalated as {approval_id}.",
-                            request_id=req_id,
-                        )
-                        self._send_json(
-                            200,
-                            {
-                                "requestId": req_id,
-                                "decision": "SUSPEND_FOR_APPROVAL",
-                                "reason": f"Policy requires human approval ({approval_id}).",
-                                "policyId": cap["id"],
-                                "escalation": {
-                                    "approvalId": approval_id,
-                                    "timeoutSeconds": 300,
-                                    "timeoutAction": "DENY",
-                                },
-                                "auditId": aud,
-                            },
-                        )
-                        return
-
-                    reason = f"Matched capability '{cap['id']}'."
-                    aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason, request_id=req_id)
                     self._send_json(
                         200,
                         {
                             "requestId": req_id,
-                            "decision": "ALLOW",
-                            "reason": reason,
+                            "decision": "SUSPEND_FOR_APPROVAL",
+                            "reason": f"Policy requires human approval ({approval_id}).",
                             "policyId": cap["id"],
+                            "escalation": {
+                                "approvalId": approval_id,
+                                "timeoutSeconds": 300,
+                                "timeoutAction": "DENY",
+                            },
                             "auditId": aud,
                         },
                     )
                     return
 
-            # Default fail-closed DENY
-            reason = "No matching capability; defaultAction is DENY."
-            aud = record_audit(workload_uri, chain, action, resource, "DENY", reason, request_id=req_id)
-            self._send_json(
-                200,
-                {"requestId": req_id, "decision": "DENY", "reason": reason, "auditId": aud},
-            )
-            return
-
-        # ------------------------------------------------------------------
-        # 2. Management API: Resolve HITL Approval (spec/05)
-        # ------------------------------------------------------------------
-        match = re.match(r"^/v0\.1/mgmt/approvals/([^/]+)/resolve$", path)
-        if match:
-            approval_id = match.group(1)
-            approval = APPROVALS.get(approval_id)
-            if not approval:
-                self._send_json(404, {"error": f"Approval {approval_id} not found"})
-                return
-
-            decision = body.get("decision", "DENY")
-            scope = body.get("scope", "once")
-            comment = body.get("comment", "")
-
-            approval["status"] = f"RESOLVED_{decision}"
-            if decision == "ALLOW" and scope == "session":
-                SESSION_APPROVALS.add((approval["jti"], approval["action"], approval["resource"]))
-
-            record_audit(
-                "principal://local/human-operator",
-                [approval["jti"]],
-                approval["action"],
-                approval["resource"],
-                decision,
-                f"Resolved {approval_id} (scope={scope}). {comment}".strip(),
-            )
-            self._send_json(
-                200,
-                {
-                    "approvalId": approval_id,
-                    "decision": decision,
-                    "scope": scope,
-                    "resolvedAt": utc_now_iso(),
-                },
-            )
-            return
-
-        # ------------------------------------------------------------------
-        # 3. Management API: Cascading Revocation / Kill Switch (spec/05)
-        # ------------------------------------------------------------------
-        if path == "/v0.1/mgmt/revoke":
-            jti = body.get("jti")
-            reason = body.get("reason", "Revoked by Principal.")
-            if not jti or jti not in SESSIONS:
-                self._send_json(404, {"error": f"Session {jti} not found"})
-                return
-
-            REVOKED_JTIS.add(jti)
-            SESSIONS[jti]["status"] = "REVOKED"
-            db_add_revoked(jti)
-            db_save_session(jti, SESSIONS[jti])
-            record_audit(
-                "principal://local/human-operator",
-                [jti],
-                "session:revoke",
-                f"oacp://token/{jti}",
-                "DENY",
-                reason,
-            )
-            self._send_json(200, {"jti": jti, "status": "REVOKED", "timestamp": utc_now_iso()})
-            return
-
-        # ------------------------------------------------------------------
-        # 3b. Management API: Mint New Session (Demo Helper)
-        # ------------------------------------------------------------------
-        if path == "/v0.1/mgmt/sessions/mint":
-            new_index = len(SESSIONS) + 1
-            new_jti = f"jti-root-{new_index:03d}"
-            issued = datetime.now(timezone.utc)
-            SESSIONS[new_jti] = {
-                "jti": new_jti,
-                "workloadUri": f"oacp://local/agent/data-sync-agent/inst-{100 + new_index}",
-                "manifestName": "vendor-to-portal-sync",
-                "delegationDepth": 0,
-                "issuedAt": issued.isoformat(),
-                "expiresAt": (issued + timedelta(minutes=15)).isoformat(),
-                "status": "ACTIVE",
-                "capabilities": SESSIONS["jti-root-001"]["capabilities"],
-            }
-            SESSIONS[new_jti]["token"] = mint_signed_token({
-                "jti": new_jti,
-                "sub": SESSIONS[new_jti]["workloadUri"],
-                "prf": [],
-                "exp": int((issued + timedelta(minutes=15)).timestamp()),
-            })
-            db_save_session(new_jti, SESSIONS[new_jti])
-            record_audit(
-                "principal://local/human-operator",
-                [new_jti],
-                "session:mint",
-                f"oacp://token/{new_jti}",
-                "ALLOW",
-                "Minted new workload session.",
-            )
-            self._send_json(200, SESSIONS[new_jti])
-            return
-
-        # ------------------------------------------------------------------
-        # 3c. Management API: Delegate Child Session (prf chain)
-        # ------------------------------------------------------------------
-        if path == "/v0.1/mgmt/sessions/delegate":
-            parent_token = body.get("parentToken", "")
-            claims, err = verify_signed_token(parent_token)
-            if err:
-                self._send_json(401, {"error": f"Invalid parentToken: {err}"})
-                return
-
-            parent_jti = claims["jti"]
-            parent_chain = claims.get("prf", []) + [parent_jti]
-
-            # Fail-closed: cannot delegate from a revoked parent or chain
-            if any(j in REVOKED_JTIS for j in parent_chain):
-                self._send_json(403, {"error": "Cannot delegate from a revoked session chain."})
-                return
-
-            parent_session = SESSIONS.get(parent_jti, {})
-            new_index = len(SESSIONS) + 1
-            child_jti = f"jti-sub-{new_index:03d}"
-            issued = datetime.now(timezone.utc)
-            child_workload = body.get(
-                "childWorkloadUri",
-                f"oacp://local/agent/sub-worker/inst-{200 + new_index}",
-            )
-            parent_caps = parent_session.get("capabilities", [])
-            # Narrower capabilities can be passed; default to parent's if omitted
-            child_caps = body.get("capabilities", parent_caps)
-
-            # Fail-closed: verify child_caps is a valid subset of parent_caps
-            if not isinstance(child_caps, list):
-                self._send_json(400, {"error": "'capabilities' must be a list."})
-                return
-
-            ok, att_err = is_attenuated_subset(child_caps, parent_caps)
-            if not ok:
-                record_audit(
-                    claims.get("sub", parent_jti),
-                    parent_chain,
-                    "session:delegate",
-                    "oacp://token/denied-escalation",
-                    "DENY",
-                    att_err,
+                reason = f"Matched capability '{cap['id']}'."
+                aud = record_audit(workload_uri, chain, action, resource, "ALLOW", reason, request_id=req_id)
+                self._send_json(
+                    200,
+                    {
+                        "requestId": req_id,
+                        "decision": "ALLOW",
+                        "reason": reason,
+                        "policyId": cap["id"],
+                        "auditId": aud,
+                    },
                 )
-                self._send_json(403, {"error": att_err})
                 return
 
-            SESSIONS[child_jti] = {
-                "jti": child_jti,
-                "workloadUri": child_workload,
-                "manifestName": parent_session.get("manifestName", "delegated-subtask"),
-                "delegationDepth": len(parent_chain),
-                "issuedAt": issued.isoformat(),
-                "expiresAt": (issued + timedelta(minutes=10)).isoformat(),
-                "status": "ACTIVE",
-                "capabilities": child_caps,
-            }
-            SESSIONS[child_jti]["token"] = mint_signed_token({
-                "jti": child_jti,
-                "sub": child_workload,
-                "prf": parent_chain,
-                "exp": int((issued + timedelta(minutes=10)).timestamp()),
-            })
-            db_save_session(child_jti, SESSIONS[child_jti])
+        self._deny_authorize(
+            req_id,
+            workload_uri,
+            chain,
+            action,
+            resource,
+            "No matching capability; defaultAction is DENY.",
+        )
+
+    def _handle_resolve_approval(self, approval_id: str, body: dict) -> None:
+        approval = APPROVALS.get(approval_id)
+        if not approval:
+            self._send_json(404, {"error": f"Approval {approval_id} not found"})
+            return
+
+        decision = body.get("decision", "DENY")
+        scope = body.get("scope", "once")
+        comment = body.get("comment", "")
+
+        approval["status"] = f"RESOLVED_{decision}"
+        if decision == "ALLOW" and scope == "session":
+            SESSION_APPROVALS.add((approval["jti"], approval["action"], approval["resource"]))
+
+        record_audit(
+            "principal://local/human-operator",
+            [approval["jti"]],
+            approval["action"],
+            approval["resource"],
+            decision,
+            f"Resolved {approval_id} (scope={scope}). {comment}".strip(),
+        )
+        self._send_json(
+            200,
+            {
+                "approvalId": approval_id,
+                "decision": decision,
+                "scope": scope,
+                "resolvedAt": utc_now_iso(),
+            },
+        )
+
+    def _handle_revoke(self, body: dict) -> None:
+        jti = body.get("jti")
+        reason = body.get("reason", "Revoked by Principal.")
+        if not jti or jti not in SESSIONS:
+            self._send_json(404, {"error": f"Session {jti} not found"})
+            return
+
+        REVOKED_JTIS.add(jti)
+        SESSIONS[jti]["status"] = "REVOKED"
+        db_add_revoked(jti)
+        db_save_session(jti, SESSIONS[jti])
+        record_audit(
+            "principal://local/human-operator",
+            [jti],
+            "session:revoke",
+            f"oacp://token/{jti}",
+            "DENY",
+            reason,
+        )
+        self._send_json(200, {"jti": jti, "status": "REVOKED", "timestamp": utc_now_iso()})
+
+    def _handle_mint_session(self, _body: dict) -> None:
+        new_index = len(SESSIONS) + 1
+        new_jti = f"jti-root-{new_index:03d}"
+        issued = datetime.now(timezone.utc)
+        SESSIONS[new_jti] = {
+            "jti": new_jti,
+            "workloadUri": f"oacp://local/agent/data-sync-agent/inst-{100 + new_index}",
+            "manifestName": "vendor-to-portal-sync",
+            "delegationDepth": 0,
+            "issuedAt": issued.isoformat(),
+            "expiresAt": (issued + timedelta(minutes=15)).isoformat(),
+            "status": "ACTIVE",
+            "capabilities": SESSIONS["jti-root-001"]["capabilities"],
+        }
+        SESSIONS[new_jti]["token"] = mint_signed_token({
+            "jti": new_jti,
+            "sub": SESSIONS[new_jti]["workloadUri"],
+            "prf": [],
+            "exp": int((issued + timedelta(minutes=15)).timestamp()),
+        })
+        db_save_session(new_jti, SESSIONS[new_jti])
+        record_audit(
+            "principal://local/human-operator",
+            [new_jti],
+            "session:mint",
+            f"oacp://token/{new_jti}",
+            "ALLOW",
+            "Minted new workload session.",
+        )
+        self._send_json(200, SESSIONS[new_jti])
+
+    def _handle_delegate_session(self, body: dict) -> None:
+        parent_token = body.get("parentToken", "")
+        claims, err = verify_signed_token(parent_token)
+        if err:
+            self._send_json(401, {"error": f"Invalid parentToken: {err}"})
+            return
+
+        parent_jti = claims["jti"]
+        parent_chain = claims.get("prf", []) + [parent_jti]
+
+        if any(j in REVOKED_JTIS for j in parent_chain):
+            self._send_json(403, {"error": "Cannot delegate from a revoked session chain."})
+            return
+
+        parent_session = SESSIONS.get(parent_jti, {})
+        new_index = len(SESSIONS) + 1
+        child_jti = f"jti-sub-{new_index:03d}"
+        issued = datetime.now(timezone.utc)
+        child_workload = body.get(
+            "childWorkloadUri",
+            f"oacp://local/agent/sub-worker/inst-{200 + new_index}",
+        )
+        parent_caps = parent_session.get("capabilities", [])
+        child_caps = body.get("capabilities", parent_caps)
+
+        if not isinstance(child_caps, list):
+            self._send_json(400, {"error": "'capabilities' must be a list."})
+            return
+
+        ok, att_err = is_attenuated_subset(child_caps, parent_caps)
+        if not ok:
             record_audit(
                 claims.get("sub", parent_jti),
-                parent_chain + [child_jti],
+                parent_chain,
                 "session:delegate",
-                f"oacp://token/{child_jti}",
-                "ALLOW",
-                f"Delegated child session (depth {len(parent_chain)}) from {parent_jti}.",
+                "oacp://token/denied-escalation",
+                "DENY",
+                att_err,
             )
-            self._send_json(200, SESSIONS[child_jti])
+            self._send_json(403, {"error": att_err})
             return
 
-        # ------------------------------------------------------------------
-        # 4. Management API: Schema-Backed Manifest Validation (spec/05)
-        # ------------------------------------------------------------------
-        if path == "/v0.1/mgmt/manifests/validate":
-            errors = validate_manifest_against_schema(body)
-            self._send_json(
-                200,
-                {
-                    "valid": len(errors) == 0,
-                    "validator": "jsonschema" if jsonschema else "stdlib-schema",
-                    "schema": SCHEMA_PATH.name,
-                    "errors": errors,
-                },
-            )
-            return
+        SESSIONS[child_jti] = {
+            "jti": child_jti,
+            "workloadUri": child_workload,
+            "manifestName": parent_session.get("manifestName", "delegated-subtask"),
+            "delegationDepth": len(parent_chain),
+            "issuedAt": issued.isoformat(),
+            "expiresAt": (issued + timedelta(minutes=10)).isoformat(),
+            "status": "ACTIVE",
+            "capabilities": child_caps,
+        }
+        SESSIONS[child_jti]["token"] = mint_signed_token({
+            "jti": child_jti,
+            "sub": child_workload,
+            "prf": parent_chain,
+            "exp": int((issued + timedelta(minutes=10)).timestamp()),
+        })
+        db_save_session(child_jti, SESSIONS[child_jti])
+        record_audit(
+            claims.get("sub", parent_jti),
+            parent_chain + [child_jti],
+            "session:delegate",
+            f"oacp://token/{child_jti}",
+            "ALLOW",
+            f"Delegated child session (depth {len(parent_chain)}) from {parent_jti}.",
+        )
+        self._send_json(200, SESSIONS[child_jti])
 
-        self._send_json(404, {"error": "Not found"})
+    def _handle_validate_manifest(self, body: dict) -> None:
+        errors = validate_manifest_against_schema(body)
+        self._send_json(
+            200,
+            {
+                "valid": len(errors) == 0,
+                "validator": "jsonschema" if jsonschema else "stdlib-schema",
+                "schema": SCHEMA_PATH.name,
+                "errors": errors,
+            },
+        )
 
     def log_message(self, fmt, *args):
         print(f"[OACP] {self.address_string()} - {fmt % args}")
